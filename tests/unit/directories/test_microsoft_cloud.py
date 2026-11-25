@@ -5,6 +5,7 @@
 import pytest
 from more_itertools import one
 
+from sync.core import Core
 from sync.directories.microsoft_cloud import (
     GroupNotFoundError,
     MicrosoftCloudDirectory,
@@ -14,13 +15,18 @@ from tests.helpers import DummyMsGraph
 
 
 @pytest.fixture
+def core() -> Core:
+    return Core()
+
+
+@pytest.fixture
 def dummy_ms_graph() -> DummyMsGraph:
     return DummyMsGraph()
 
 
 @pytest.fixture
-def directory(dummy_ms_graph: DummyMsGraph) -> MicrosoftCloudDirectory:
-    return MicrosoftCloudDirectory(dummy_ms_graph)
+def directory(dummy_ms_graph: DummyMsGraph, core: Core) -> MicrosoftCloudDirectory:
+    return MicrosoftCloudDirectory(dummy_ms_graph, core)
 
 
 async def test_list_group_members_resolves_name_to_id(

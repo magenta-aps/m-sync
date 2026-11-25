@@ -1,9 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Magenta ApS <info@magenta.dk>
 # SPDX-License-Identifier: MPL-2.0
 
+import asyncio
 from collections.abc import AsyncIterator
 
 import structlog
+
+from sync.core import Core
 
 from ..model import Group, User
 from ..ms_graph import MsGraph
@@ -20,9 +23,17 @@ class GroupNotFoundError(Exception):
 
 class MicrosoftCloudDirectory:
     _client: MsGraph
+    _core: Core
 
-    def __init__(self, client: MsGraph) -> None:
+    def __init__(self, client: MsGraph, core: Core) -> None:
         self._client = client
+        self._core = core
+
+    async def run(self) -> None:
+        while True:
+            logger.info("refreshing user list")
+            await self._core.update_user_list()
+            await asyncio.sleep(5)
 
     def list_groups(self) -> AsyncIterator[Group]:
         return self._client.list_groups(GROUP_PREFIX)

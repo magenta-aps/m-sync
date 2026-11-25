@@ -38,6 +38,9 @@ class DummyDirectoryService:
         self.group_ids = {}
         self.group_members = {}
 
+    async def run(self) -> None:
+        logger.info("dummy directory service has nothing to run")
+
     async def list_groups(self) -> AsyncIterator[Group]:
         for k, v in self.group_ids.items():
             yield Group(name=k, id=v)

@@ -4,10 +4,12 @@
 import asyncio
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager
+from typing import TypedDict
 
 import structlog
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.applications import Starlette
+from starlette.requests import Request as StarletteRequest
 from starlette.responses import JSONResponse
 from starlette.routing import BaseRoute, Route
 
@@ -19,11 +21,20 @@ from sync.groupware.nextcloud.connector import NextcloudGroupware
 
 from .core import Core
 from .database import check_database, make_database_engine, make_sessionmaker
-from .model import AppState, Request
 from .ms_graph import RealMsGraph
 from .protocols import DirectoryServiceConnector, GroupwareConnector
 
 logger = structlog.stdlib.get_logger()
+
+
+class AppState(TypedDict):
+    """Type hints for the Starlette state dict."""
+
+    db: AsyncEngine
+    core: Core
+
+
+Request = StarletteRequest[AppState]
 
 
 def main() -> Starlette:
@@ -37,12 +48,13 @@ def main() -> Starlette:
     core.set_directory_service(directory_service)
     core.add_groupware(*groupware)
 
-    return make_app(settings, database_engine, directory_service, groupware)
+    return make_app(settings, database_engine, core, directory_service, groupware)
 
 
 def make_app(
     _settings: Settings,
     database_engine: AsyncEngine,
+    core: Core,
     directory_service: DirectoryServiceConnector,
     groupware: Sequence[GroupwareConnector],
 ) -> Starlette:
@@ -59,7 +71,7 @@ def make_app(
     return Starlette(
         routes=routes,
         lifespan=lambda app: _make_app_lifetime(
-            app, directory_service, groupware, database_engine
+            app, core, directory_service, groupware, database_engine
         ),
     )
 
@@ -67,6 +79,7 @@ def make_app(
 @asynccontextmanager
 async def _make_app_lifetime(
     _app: Starlette,
+    core: Core,
     directory_service: DirectoryServiceConnector,
     groupware: Sequence[GroupwareConnector],
     database_engine: AsyncEngine,
@@ -77,7 +90,7 @@ async def _make_app_lifetime(
         async with asyncio.TaskGroup() as tg:
             tasks = [tg.create_task(connector.run()) for connector in groupware]
             tasks.append(tg.create_task(directory_service.run()))
-            yield {"db": database_engine}
+            yield {"db": database_engine, "core": core}
             for task in tasks:
                 _ = task.cancel()
     finally:

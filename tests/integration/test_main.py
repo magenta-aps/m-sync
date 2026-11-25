@@ -19,9 +19,9 @@ from tests.helpers import DummyDirectoryService
 def test_health_endpoint_is_reachable(settings: Settings) -> None:
     database_engine = make_database_engine(settings)
     directory_service = DummyDirectoryService()
-    _ = Core(directory_service=directory_service)
+    core = Core(directory_service=directory_service)
 
-    app: Starlette = make_app(settings, database_engine, directory_service, [])
+    app: Starlette = make_app(settings, database_engine, core, directory_service, [])
 
     # Intentionally not used as a context manager, so the lifespan (and
     # thus the directory/groupware run loops) is not started.
@@ -39,9 +39,9 @@ def test_app_closes_the_nextcloud_client_when_it_stops(settings: Settings) -> No
     nextcloud_client = RealNextcloudClient(settings.nextcloud)
     connector = NextcloudGroupware(nextcloud_client, settings.nextcloud)
     directory = DummyDirectoryService()
-    _ = Core(connector, directory_service=directory)
+    core = Core(connector, directory_service=directory)
 
-    app: Starlette = make_app(settings, database_engine, directory, [connector])
+    app: Starlette = make_app(settings, database_engine, core, directory, [connector])
 
     # Used as a context manager, so the lifespan runs the connector and stops it.
     with TestClient(app) as client:

@@ -42,7 +42,7 @@ def ms_and_nc_app(
     ms = MicrosoftCloudGroupware(ms_graph, make_sessionmaker(db), settings, core)
     nc = NextcloudGroupware(nextcloud_client, settings.nextcloud)
     core.add_groupware(ms, nc)
-    return make_app(settings, db, dir, [ms, nc])
+    return make_app(settings, db, core, dir, [ms, nc])
 
 
 def test_app_can_be_started(ms_and_nc_app: Starlette) -> None:

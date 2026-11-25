@@ -19,7 +19,8 @@ from tests.helpers import DummyDirectoryService
 def test_health_endpoint_is_reachable(settings: Settings) -> None:
     database_engine = make_database_engine(settings)
     directory_service = DummyDirectoryService()
-    core = Core(directory_service=directory_service)
+    core = Core()
+    core.set_directory_service(directory_service)
 
     app: Starlette = make_app(settings, database_engine, core, directory_service, [])
 
@@ -39,7 +40,9 @@ def test_app_closes_the_nextcloud_client_when_it_stops(settings: Settings) -> No
     nextcloud_client = RealNextcloudClient(settings.nextcloud)
     connector = NextcloudGroupware(nextcloud_client, settings.nextcloud)
     directory = DummyDirectoryService()
-    core = Core(connector, directory_service=directory)
+    core = Core()
+    core.add_groupware(connector)
+    core.set_directory_service(directory)
 
     app: Starlette = make_app(settings, database_engine, core, directory, [connector])
 

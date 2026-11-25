@@ -44,7 +44,10 @@ def core(
     system_beta: DummyGroupware,
     system_gamma: DummyGroupware,
 ) -> Core:
-    return Core(system_alpha, system_beta, system_gamma, directory_service=directory)
+    core = Core()
+    core.add_groupware(system_alpha, system_beta, system_gamma)
+    core.set_directory_service(directory)
+    return core
 
 
 async def test_full_sync_no_events(

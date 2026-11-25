@@ -23,14 +23,9 @@ class Core:
     _directory_service: DirectoryServiceConnector | None
     _connectors: dict[GroupwareSystemName, GroupwareConnector]
 
-    def __init__(
-        self,
-        *groupware: GroupwareConnector,
-        directory_service: DirectoryServiceConnector | None = None,
-    ) -> None:
-        self._directory_service = directory_service
+    def __init__(self) -> None:
+        self._directory_service = None
         self._connectors = {}
-        self.add_groupware(*groupware)
 
     def set_directory_service(
         self, directory_service: DirectoryServiceConnector

@@ -433,7 +433,9 @@ async def test_full_syncs_through_core_make_the_ghost_calendar_follow_the_source
     directory = DummyDirectoryService()
     directory.group_ids["msync-microsoft_cloud-nextcloud"] = "mirrored-users"
     directory.group_members["mirrored-users"] = [mirrored_user]
-    core = Core(DummyGroupware(MICROSOFT_CLOUD), connector, directory_service=directory)
+    core = Core()
+    core.add_groupware(DummyGroupware(MICROSOFT_CLOUD), connector)
+    core.set_directory_service(directory)
     planning = CalendarEvent(
         source=EventSource(system=MICROSOFT_CLOUD, original_id="planning"),
         interval=DatetimeInterval(start=nine, end=ten),
@@ -513,7 +515,9 @@ async def test_full_syncs_with_subjects_write_each_busy_block_once(
     directory = DummyDirectoryService()
     directory.group_ids["msync-microsoft_cloud-nextcloud"] = "mirrored-users"
     directory.group_members["mirrored-users"] = [mirrored_user]
-    core = Core(DummyGroupware(MICROSOFT_CLOUD), connector, directory_service=directory)
+    core = Core()
+    core.add_groupware(DummyGroupware(MICROSOFT_CLOUD), connector)
+    core.set_directory_service(directory)
     subjects = [
         None,
         "",
@@ -604,7 +608,9 @@ async def test_a_busy_block_without_a_subject_is_written_once_with_one(
     directory = DummyDirectoryService()
     directory.group_ids["msync-microsoft_cloud-nextcloud"] = "mirrored-users"
     directory.group_members["mirrored-users"] = [mirrored_user]
-    core = Core(DummyGroupware(MICROSOFT_CLOUD), connector, directory_service=directory)
+    core = Core()
+    core.add_groupware(DummyGroupware(MICROSOFT_CLOUD), connector)
+    core.set_directory_service(directory)
     planning = PLANNING.model_copy(update={"subject": "Weekly planning"})
     await connector.create_events(mirrored_user, [LUNCH])
     calendar_hrefs = await nextcloud_client.calendars.list_ghost_calendar_hrefs()

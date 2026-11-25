@@ -37,7 +37,7 @@ def ms_and_nc_app(
     assert settings.nextcloud is not None, "missing Nextcloud settings"
     dir = MicrosoftCloudDirectory(ms_graph)
     db = make_database_engine(settings)
-    core = Core(dir)
+    core = Core(directory_service=dir)
     ms = MicrosoftCloudGroupware(ms_graph, make_sessionmaker(db), settings, core)
     nc = NextcloudGroupware(nextcloud_client, settings.nextcloud)
     core.add_groupware(ms, nc)

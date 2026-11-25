@@ -20,17 +20,27 @@ logger = structlog.stdlib.get_logger()
 
 
 class Core:
-    _directory_service: DirectoryServiceConnector
+    _directory_service: DirectoryServiceConnector | None
     _connectors: dict[GroupwareSystemName, GroupwareConnector]
 
     def __init__(
         self,
-        directory_service: DirectoryServiceConnector,
         *groupware: GroupwareConnector,
+        directory_service: DirectoryServiceConnector | None = None,
     ) -> None:
         self._directory_service = directory_service
         self._connectors = {}
         self.add_groupware(*groupware)
+
+    def set_directory_service(
+        self, directory_service: DirectoryServiceConnector
+    ) -> None:
+        self._directory_service = directory_service
+
+    def get_directory_service(self) -> DirectoryServiceConnector:
+        if self._directory_service is None:
+            raise RuntimeError("directory service was not set")
+        return self._directory_service
 
     def add_groupware(self, *connectors: GroupwareConnector) -> None:
         for connector in connectors:
@@ -44,7 +54,7 @@ class Core:
             name: set() for name in self._connectors
         }
 
-        async for group in self._directory_service.list_groups():
+        async for group in self.get_directory_service().list_groups():
             pair = group.system_names()
             if pair is None:
                 logger.info(
@@ -65,7 +75,9 @@ class Core:
 
             source_users[source] |= {
                 member
-                async for member in self._directory_service.list_group_members(group)
+                async for member in self.get_directory_service().list_group_members(
+                    group
+                )
             }
 
         _ = await asyncio.gather(
@@ -113,7 +125,7 @@ class Core:
         #   source. This will arbitrarily pick the first one in that case.
 
         # find the first matching mirror system
-        async for group in self._directory_service.list_groups():
+        async for group in self.get_directory_service().list_groups():
             if (pair := group.system_names()) is None:
                 continue
             if pair[0] != source:

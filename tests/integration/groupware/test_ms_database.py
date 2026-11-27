@@ -248,8 +248,7 @@ async def test_acquire_user_job_empty(
 ) -> None:
     """With no users in the table, no job can be acquired."""
 
-    async with database() as session:
-        assert await acquire_user_job(session) is None
+    assert await acquire_user_job(database) is None
 
 
 async def test_acquire_user_job(database: async_sessionmaker[AsyncSession]) -> None:
@@ -263,8 +262,9 @@ async def test_acquire_user_job(database: async_sessionmaker[AsyncSession]) -> N
                 sync_due_at=_LONG_AGO,
             )
         )
+        await session.commit()
 
-        lock = await acquire_user_job(session)
+        lock = await acquire_user_job(database)
 
         assert lock is not None
         assert lock.user.id == "user-1"
@@ -303,8 +303,9 @@ async def test_acquire_user_job_expired(
                 lock_expires_at=_LONG_AGO,
             )
         )
+        await session.commit()
 
-        lock = await acquire_user_job(session)
+        lock = await acquire_user_job(database)
 
         assert lock is not None
         assert lock.user.id == "user-1"
@@ -341,8 +342,9 @@ async def test_acquire_user_job_fails_if_not_due(
                 sync_due_at=_FUTURE,
             )
         )
+        await session.commit()
 
-        lock = await acquire_user_job(session)
+        lock = await acquire_user_job(database)
 
         assert lock is None
 
@@ -362,8 +364,9 @@ async def test_acquire_user_job_fails_if_locked(
                 lock_expires_at=_FUTURE,
             )
         )
+        await session.commit()
 
-        lock = await acquire_user_job(session)
+        lock = await acquire_user_job(database)
 
         assert lock is None
 
@@ -381,8 +384,9 @@ async def test_acquire_user_job_fails_if_inactive(
                 sync_due_at=_LONG_AGO,
             )
         )
+        await session.commit()
 
-        lock = await acquire_user_job(session)
+        lock = await acquire_user_job(database)
 
         assert lock is None
 
@@ -411,8 +415,9 @@ async def test_acquire_user_job_ordering(
                 ]
             )
         )
+        await session.commit()
 
-        lock = await acquire_user_job(session)
+        lock = await acquire_user_job(database)
 
         assert lock is not None
         assert lock.user.id == "user-2"
@@ -433,8 +438,9 @@ async def test_acquire_user_job_backoff(
                 retry_count=4,
             )
         )
+        await session.commit()
 
-        lock = await acquire_user_job(session)
+        lock = await acquire_user_job(database)
 
         assert lock is not None
         assert lock.user.id == "user-1"
@@ -472,12 +478,13 @@ async def test_commit_user_job(
                 retry_count=4,
             )
         )
+        await session.commit()
 
-        lock = await acquire_user_job(session)
+        lock = await acquire_user_job(database)
         assert lock is not None
 
         await commit_user_job(
-            session,
+            database,
             lock,
             new_delta_link=DeltaLink("https://example.com/delta"),
             polling_period=timedelta(hours=1),
@@ -539,8 +546,9 @@ async def test_commit_user_job_lost_lock(
                 retry_count=4,
             )
         )
+        await session.commit()
 
-        lock = await acquire_user_job(session)
+        lock = await acquire_user_job(database)
         assert lock is not None
 
         # simulate another worker taking over the lock
@@ -553,7 +561,7 @@ async def test_commit_user_job_lost_lock(
         _ = await session.commit()
 
         await commit_user_job(
-            session,
+            database,
             lock,
             new_delta_link=DeltaLink("https://example.com"),
             polling_period=timedelta(hours=1),
@@ -605,11 +613,12 @@ async def test_release_user_job(database: async_sessionmaker[AsyncSession]) -> N
                 delta_link="https://example.com/old",
             )
         )
+        await session.commit()
 
-        lock = await acquire_user_job(session)
+        lock = await acquire_user_job(database)
         assert lock is not None
 
-        await release_user_job(session, lock)
+        await release_user_job(database, lock)
 
         res = await session.execute(
             select(

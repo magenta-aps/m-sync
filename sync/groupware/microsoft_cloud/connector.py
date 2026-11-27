@@ -96,9 +96,7 @@ class MicrosoftCloudGroupware:
         """
 
         try:
-            async with self._database() as session:
-                lock = await acquire_user_job(session, timeout=timedelta(hours=1))
-                await session.commit()
+            lock = await acquire_user_job(self._database, timeout=timedelta(hours=1))
             if lock is None:
                 # nothing to sync right now, so let the scheduler come back later
                 await asyncio.sleep(_SCHEDULER_POLL_PERIOD.total_seconds())
@@ -110,18 +108,14 @@ class MicrosoftCloudGroupware:
                     await self._delta_sync(lock)
             except CancelledError:
                 # re-raise CancelledError to implement clean shutdowns
-                async with self._database() as session:
-                    await release_user_job(session, lock)
-                    await session.commit()
+                await release_user_job(self._database, lock)
                 raise
             except Exception:
                 logger.exception(
                     "sync job failed, aborting it",
                     user_id=lock.user.id,
                 )
-                async with self._database() as session:
-                    await release_user_job(session, lock)
-                    await session.commit()
+                await release_user_job(self._database, lock)
         finally:
             semaphore.release()
 
@@ -194,15 +188,13 @@ class MicrosoftCloudGroupware:
             window_end,
         )
 
-        async with self._database() as session:
-            await commit_user_job(
-                session,
-                lock,
-                new_delta_link=delta_link,
-                polling_period=self._settings.full_sync_period,
-                full_sync=True,
-            )
-            await session.commit()
+        await commit_user_job(
+            self._database,
+            lock,
+            new_delta_link=delta_link,
+            polling_period=self._settings.full_sync_period,
+            full_sync=True,
+        )
 
     async def _delta_sync(self, lock: UserLock):
         logger.debug(
@@ -211,9 +203,7 @@ class MicrosoftCloudGroupware:
             lock_id=lock.lock_id,
         )
         # TODO: actual implementation here
-        async with self._database() as session:
-            await release_user_job(session, lock)
-            await session.commit()
+        await release_user_job(self._database, lock)
 
 
 def _full_sync_due(lock: UserLock, settings: MicrosoftCloudSettings) -> bool:

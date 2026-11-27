@@ -24,10 +24,10 @@ from ...model import (
 from ...ms_graph import DeltaLink, MsGraph
 from .database import (
     UserLock,
-    abort_user_job,
     acquire_user_job,
     commit_user_job,
     create_schema_if_not_exists,
+    release_user_job,
     update_user_status,
 )
 
@@ -111,7 +111,7 @@ class MicrosoftCloudGroupware:
             except CancelledError:
                 # re-raise CancelledError to implement clean shutdowns
                 async with self._database() as session:
-                    await abort_user_job(session, lock)
+                    await release_user_job(session, lock)
                     await session.commit()
                 raise
             except Exception:
@@ -120,7 +120,7 @@ class MicrosoftCloudGroupware:
                     user_id=lock.user.id,
                 )
                 async with self._database() as session:
-                    await abort_user_job(session, lock)
+                    await release_user_job(session, lock)
                     await session.commit()
         finally:
             semaphore.release()
@@ -212,7 +212,7 @@ class MicrosoftCloudGroupware:
         )
         # TODO: actual implementation here
         async with self._database() as session:
-            await abort_user_job(session, lock)
+            await release_user_job(session, lock)
             await session.commit()
 
 

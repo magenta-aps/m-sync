@@ -337,7 +337,7 @@ async def commit_user_job(
     lock.released = True
 
 
-async def abort_user_job(
+async def release_user_job(
     session: AsyncSession,
     lock: UserLock,
     *,
@@ -345,12 +345,12 @@ async def abort_user_job(
 ) -> None:
     """Release the lock, without committing anything.
 
-    It is safe to abort a committed job, or aborting the same job twice. If the
-    row is no longer locked, aborting the job does nothing.
+    It is safe to release a committed job, or releasing the same job twice. If
+    the row is no longer locked, releasing the job does nothing.
     """
 
     if lock.released:
-        logger.debug("aborting a released job does nothing")
+        logger.debug("releasing a released job does nothing")
         return
 
     _ = await session.execute(

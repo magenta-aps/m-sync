@@ -11,10 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.sql.functions import now
 
 from sync.groupware.microsoft_cloud.database import (
-    abort_user_job,
     acquire_user_job,
     commit_user_job,
     create_schema_if_not_exists,
+    release_user_job,
     update_user_status,
     users_table,
 )
@@ -593,8 +593,8 @@ async def test_commit_user_job_lost_lock(
         assert last_full_sync_at is None
 
 
-async def test_abort_user_job(database: async_sessionmaker[AsyncSession]) -> None:
-    """Aborting a job releases the lock without touching anything else."""
+async def test_release_user_job(database: async_sessionmaker[AsyncSession]) -> None:
+    """Releasing a job clears the lock without touching anything else."""
 
     async with database() as session:
         _ = await session.execute(
@@ -609,7 +609,7 @@ async def test_abort_user_job(database: async_sessionmaker[AsyncSession]) -> Non
         lock = await acquire_user_job(session)
         assert lock is not None
 
-        await abort_user_job(session, lock)
+        await release_user_job(session, lock)
 
         res = await session.execute(
             select(

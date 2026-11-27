@@ -211,7 +211,7 @@ async def update_user_status(session: AsyncSession, active_users: set[User]) -> 
     )
 
 
-@dataclass(frozen=True)
+@dataclass
 class UserLock:
     """A handle to an active user synchronization job."""
 
@@ -220,6 +220,7 @@ class UserLock:
     delta_link: DeltaLink | None
     last_full_sync: datetime
     last_delta_sync: datetime
+    released: bool
 
 
 async def acquire_user_job(
@@ -296,6 +297,7 @@ async def acquire_user_job(
         delta_link=DeltaLink(delta_link) if delta_link else None,
         last_delta_sync=last_delta_sync_at,
         last_full_sync=last_full_sync_at,
+        released=False,
     )
 
 
@@ -332,6 +334,7 @@ async def commit_user_job(
             users_table.c.id == lock.user.id, users_table.c.locked_by == lock.lock_id
         )
     )
+    lock.released = True
 
 
 async def abort_user_job(
@@ -340,7 +343,15 @@ async def abort_user_job(
     *,
     invalidate_delta_link: bool = False,
 ) -> None:
-    """Release the lock, without committing anything."""
+    """Release the lock, without committing anything.
+
+    It is safe to abort a committed job, or aborting the same job twice. If the
+    row is no longer locked, aborting the job does nothing.
+    """
+
+    if lock.released:
+        logger.debug("aborting a released job does nothing")
+        return
 
     _ = await session.execute(
         update(users_table)
@@ -353,6 +364,7 @@ async def abort_user_job(
             users_table.c.id == lock.user.id, users_table.c.locked_by == lock.lock_id
         )
     )
+    lock.released = True
 
 
 def _make_backoff(

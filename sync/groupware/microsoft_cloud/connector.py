@@ -108,11 +108,20 @@ class MicrosoftCloudGroupware:
                     await self._full_sync(lock)
                 else:
                     await self._delta_sync(lock)
-            except (Exception, CancelledError):
+            except CancelledError:
+                # re-raise CancelledError to implement clean shutdowns
                 async with self._database() as session:
                     await abort_user_job(session, lock)
                     await session.commit()
                 raise
+            except Exception:
+                logger.exception(
+                    "sync job failed, aborting it",
+                    user_id=lock.user.id,
+                )
+                async with self._database() as session:
+                    await abort_user_job(session, lock)
+                    await session.commit()
         finally:
             semaphore.release()
 
@@ -154,10 +163,6 @@ class MicrosoftCloudGroupware:
         raise NotImplementedError
 
     async def _full_sync(self, lock: UserLock):
-        # FIXME: Der mangler noget error-handling her, men tænker jeg vil fixe
-        #   når vi kan teste ordenligt. F.eks. hvis Graph API returner en internal
-        #   server error, så vil det her bare crashe.
-
         logger.debug(
             "performing full sync",
             user_id=lock.user.id,

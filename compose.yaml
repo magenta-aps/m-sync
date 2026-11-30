@@ -6,6 +6,7 @@ services:
     # these two options make it easier to debug a running instance with `docker attach`
     tty: true
     stdin_open: true
+    restart: unless-stopped
 
     build:
       context: .

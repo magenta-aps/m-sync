@@ -23,6 +23,9 @@ from msgraph.generated.models.free_busy_status import (  # pyright: ignore[repor
 from msgraph.generated.models.open_type_extension import (  # pyright: ignore[reportMissingTypeStubs]
     OpenTypeExtension,
 )
+from msgraph.generated.models.sensitivity import (  # pyright: ignore[reportMissingTypeStubs]
+    Sensitivity as _GraphSensitivity,
+)
 from msgraph.generated.users.item.calendar_view.delta.delta_request_builder import (  # pyright: ignore[reportMissingTypeStubs]
     DeltaRequestBuilder as _CalendarDeltaRequestBuilder,
 )
@@ -229,6 +232,15 @@ class RealMsGraph(MsGraph):
                 CalendarEvent(
                     source=source,
                     interval=interval,
+                    # only the subject of a normal event leaves Microsoft. The
+                    # subject of a private, personal or confidential event
+                    # stays there. So does the subject of an event without a
+                    # sensitivity
+                    subject=(
+                        event.subject
+                        if event.sensitivity is _GraphSensitivity.Normal
+                        else None
+                    ),
                     free_busy_status=free_busy,
                 ),
             )

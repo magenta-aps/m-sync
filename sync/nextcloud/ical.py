@@ -4,11 +4,15 @@
 """Reading events from Nextcloud's calendar objects. Rendering and reading our
 busy blocks. Rendering free/busy requests and reading the answers.
 
-We extract only when an event is and whether it takes time. Subject, place and
-attendees are never read, so they cannot leak into logs or other systems.
+From an event that lives in Nextcloud we extract only when it is and whether it
+takes time. Its subject, place and attendees are never read, so they cannot
+leak into logs or other systems. A busy block also holds the subject of its
+source event. A subject is never logged.
 """
 
+import base64
 import hashlib
+import re
 from datetime import UTC, date, datetime, tzinfo
 from itertools import chain
 from typing import cast
@@ -70,6 +74,19 @@ _SOURCE_ORIGINAL_ID_PROPERTY = "X-MSYNC-SOURCE-ORIGINAL-ID"
 # read back as busy. A busy event that takes no time is written as
 # transparent, so it would read back as free.
 _FREE_BUSY_STATUS_PROPERTY = "X-MSYNC-FREE-BUSY-STATUS"
+
+# The subject of the event a busy block shows, in base64 so it reads back
+# exactly as written. SUMMARY is only what Nextcloud shows. A subject does not
+# always survive as a SUMMARY. Missing when the event has no subject.
+_SUBJECT_PROPERTY = "X-MSYNC-SUBJECT"
+
+# What Nextcloud shows for an event with no subject or an empty one.
+_NO_SUBJECT_SUMMARY = "Busy"
+
+# Characters a SUMMARY shows as a space: control characters, half an emoji and
+# a byte order mark. Nextcloud removes some of them. It cannot list a calendar
+# that holds others, such as escape.
+_SHOWN_AS_SPACE_PATTERN = re.compile(r"\r\n|[\x00-\x1f\ud800-\udfff\ufeff\ufffe\uffff]")
 
 
 class TooManyOccurrencesError(Exception):
@@ -230,7 +247,8 @@ def _keep_timing(event: Event) -> Event:
 
 
 # A busy block is what we write to a ghost's calendar so its free/busy shows
-# another system's busy time. There is one per source event with nothing private.
+# another system's busy time. There is one per source event. It holds the
+# time, the status and the subject of that event.
 def make_busy_block_name(source: EventSource) -> str:
     """The object name of the busy block for one source event. The source id is
     hashed because it can contain "/" and be longer than the 255 characters
@@ -260,7 +278,7 @@ def render_busy_block(event: CalendarEvent, stamp: datetime) -> Calendar:
         stamp=stamp.astimezone(UTC),
         start=start,
         end=end if takes_time else None,
-        summary="Busy",
+        summary=_make_summary(event.subject),
         transparency=TRANSP.TRANSPARENT if is_free else TRANSP.OPAQUE,
         status=STATUS.TENTATIVE if is_tentative else STATUS.CONFIRMED,
     )
@@ -270,6 +288,11 @@ def render_busy_block(event: CalendarEvent, stamp: datetime) -> Calendar:
     busy_event.add(_SOURCE_SYSTEM_PROPERTY, event.get_source().system)  # pyright: ignore[reportUnknownMemberType]
     busy_event.add(_SOURCE_ORIGINAL_ID_PROPERTY, event.get_source().original_id)  # pyright: ignore[reportUnknownMemberType]
     busy_event.add(_FREE_BUSY_STATUS_PROPERTY, event.free_busy_status.value)  # pyright: ignore[reportUnknownMemberType]
+    if event.subject is not None:
+        # A lone surrogate can come from a JSON escape such as "\ud83c".
+        subject_bytes = event.subject.encode(errors="surrogatepass")
+        encoded_subject = base64.b64encode(subject_bytes).decode()
+        busy_event.add(_SUBJECT_PROPERTY, encoded_subject)  # pyright: ignore[reportUnknownMemberType]
     # Wrap the busy event in a calendar, which is what Nextcloud stores.
     calendar = Calendar()
     calendar.version = "2.0"
@@ -307,6 +330,7 @@ def read_busy_block(calendar: Calendar) -> CalendarEvent | None:
     return CalendarEvent(
         source=source,
         interval=interval,
+        subject=_read_busy_block_subject(busy_event),
         free_busy_status=(
             FreeBusyStatus(status)
             if status in FreeBusyStatus
@@ -326,6 +350,30 @@ def _read_busy_block_source(busy_event: Event) -> EventSource | None:
     if not system or not original_id:
         return None
     return EventSource(system=GroupwareSystemName(system), original_id=original_id)
+
+
+def _make_summary(subject: str | None) -> str:
+    """What Nextcloud shows as the title of a busy block."""
+    if not subject:
+        return _NO_SUBJECT_SUMMARY
+    # icalendar writes a backslash before a capital N as a line break, so the
+    # subject "C:\Notes" is shown as "C:\notes".
+    return _SHOWN_AS_SPACE_PATTERN.sub(" ", subject).replace("\\N", "\\n")
+
+
+def _read_busy_block_subject(busy_event: Event) -> str | None:
+    """The subject a busy block was written with. A busy block without
+    X-MSYNC-SUBJECT has none, so the next full sync writes it again with its
+    subject."""
+    encoded_subject = cast(object, busy_event.get(_SUBJECT_PROPERTY))
+    if not isinstance(encoded_subject, str):
+        return None
+    try:
+        subject_bytes = base64.b64decode(encoded_subject, validate=True)
+        return subject_bytes.decode(errors="surrogatepass")
+    except ValueError:
+        # Includes a value that is not base64 or not UTF-8.
+        return None
 
 
 def read_busy_block_timestamp(calendar: Calendar) -> datetime | None:

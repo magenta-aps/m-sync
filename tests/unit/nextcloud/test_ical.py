@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Magenta ApS <info@magenta.dk>
 # SPDX-License-Identifier: MPL-2.0
 
+import base64
 from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
 from typing import cast
@@ -294,6 +295,117 @@ def test_a_written_busy_block_reads_back_as_its_event(
     assert read_busy_block_timestamp(calendar) == written_at
 
 
+@pytest.mark.parametrize(
+    "subject",
+    [
+        None,
+        "",
+        "Weekly planning",
+        "Busy",
+        "Budget, plan; review \\ ok",
+        "Møde om æøå 🎉",
+        "C:\\Notes",
+        "Agenda\r\nBudget\tnext\n",
+        "\ufeffStarts with a byte order mark",
+        "Escape \x1b and bell \x07",
+        "Half an emoji \ud83c",
+        "x" * 300,
+    ],
+)
+def test_a_subject_reads_back_exactly_as_written(subject: str | None) -> None:
+    written_at = datetime(2026, 9, 30, 12, tzinfo=UTC)
+    t0 = datetime(2026, 10, 1, 9, tzinfo=UTC)
+    t1 = datetime(2026, 10, 1, 10, tzinfo=UTC)
+    planning = CalendarEvent(
+        source=EventSource(system=MICROSOFT_CLOUD, original_id="planning"),
+        interval=DatetimeInterval(start=t0, end=t1),
+        subject=subject,
+        free_busy_status=FreeBusyStatus.BUSY,
+    )
+    busy_block = render_busy_block(planning, written_at)
+
+    calendar = Calendar.from_ical(busy_block.to_ical())
+
+    assert read_busy_block(calendar) == planning
+
+
+@pytest.mark.parametrize(
+    ("subject", "summary"),
+    [
+        (None, "Busy"),
+        ("", "Busy"),
+        ("Weekly planning", "Weekly planning"),
+        ("Budget, plan; review", "Budget, plan; review"),
+        ("C:\\Notes", "C:\\notes"),
+        ("Agenda\r\nBudget", "Agenda Budget"),
+        ("Escape \x1b here", "Escape   here"),
+        ("Half an emoji \ud83c", "Half an emoji  "),
+    ],
+)
+def test_a_busy_block_shows_its_subject_as_summary(
+    subject: str | None, summary: str
+) -> None:
+    written_at = datetime(2026, 9, 30, 12, tzinfo=UTC)
+    t0 = datetime(2026, 10, 1, 9, tzinfo=UTC)
+    t1 = datetime(2026, 10, 1, 10, tzinfo=UTC)
+    planning = CalendarEvent(
+        source=EventSource(system=MICROSOFT_CLOUD, original_id="planning"),
+        interval=DatetimeInterval(start=t0, end=t1),
+        subject=subject,
+        free_busy_status=FreeBusyStatus.BUSY,
+    )
+    busy_block = render_busy_block(planning, written_at)
+
+    calendar = Calendar.from_ical(busy_block.to_ical())
+
+    assert one(calendar.events)["SUMMARY"] == summary
+
+
+def test_a_busy_block_without_a_subject_reads_back_without_one() -> None:
+    written_at = datetime(2026, 9, 1, tzinfo=UTC)
+    t0 = datetime(2026, 10, 1, 9, tzinfo=UTC)
+    t1 = datetime(2026, 10, 1, 10, tzinfo=UTC)
+    planning = CalendarEvent(
+        source=EventSource(system=MICROSOFT_CLOUD, original_id="planning"),
+        interval=DatetimeInterval(start=t0, end=t1),
+        subject="Weekly planning",
+        free_busy_status=FreeBusyStatus.BUSY,
+    )
+    busy_block = render_busy_block(planning, written_at)
+    del one(busy_block.events)["X-MSYNC-SUBJECT"]
+
+    read_back = read_busy_block(busy_block)
+
+    # So Core sees a change and writes the busy block once with its subject.
+    assert read_back is not None
+    assert read_back.subject is None
+    assert not read_back.contents_eq(planning)
+
+
+@pytest.mark.parametrize(
+    "stored_subject", ["not base64!", base64.b64encode(b"\xff").decode()]
+)
+def test_a_subject_property_that_cannot_be_decoded_reads_back_without_a_subject(
+    stored_subject: str,
+) -> None:
+    written_at = datetime(2026, 9, 1, tzinfo=UTC)
+    t0 = datetime(2026, 10, 1, 9, tzinfo=UTC)
+    t1 = datetime(2026, 10, 1, 10, tzinfo=UTC)
+    planning = CalendarEvent(
+        source=EventSource(system=MICROSOFT_CLOUD, original_id="planning"),
+        interval=DatetimeInterval(start=t0, end=t1),
+        subject="Weekly planning",
+        free_busy_status=FreeBusyStatus.BUSY,
+    )
+    busy_block = render_busy_block(planning, written_at)
+    one(busy_block.events)["X-MSYNC-SUBJECT"] = stored_subject
+
+    read_back = read_busy_block(busy_block)
+
+    assert read_back is not None
+    assert read_back.subject is None
+
+
 def test_the_same_update_gives_the_same_bytes() -> None:
     written_at = datetime(2026, 9, 1, tzinfo=UTC)
     t0 = datetime(2026, 10, 1, tzinfo=UTC)
@@ -418,7 +530,7 @@ def test_the_name_is_safe_and_the_same_for_the_same_source() -> None:
     assert "/" not in name
 
 
-def test_a_busy_block_is_named_by_its_uid_and_shows_nothing_private() -> None:
+def test_a_busy_block_is_named_by_its_uid_and_shows_busy_without_a_subject() -> None:
     written_at = datetime(2026, 9, 1, tzinfo=UTC)
     t0 = datetime(2026, 10, 1, 9, tzinfo=UTC)
     t1 = datetime(2026, 10, 1, 10, tzinfo=UTC)
@@ -436,6 +548,7 @@ def test_a_busy_block_is_named_by_its_uid_and_shows_nothing_private() -> None:
         EventSource(system=NEXTCLOUD, original_id="weekly-planning/20261001T090000Z")
     )
     assert f"{busy_event['UID']}.ics" == name
+    # Nextcloud would show "Untitled event" without a SUMMARY.
     assert busy_event["SUMMARY"] == "Busy"
     assert set(cast(Iterable[str], busy_event)) == {
         "UID",

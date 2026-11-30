@@ -235,3 +235,26 @@ async def test_owned_event_is_listed_with_microsoft_id(
 
     events_after = await _list_events(ms_graph, ms_user.id, t0, t1)
     assert event_id not in events_after
+
+
+async def test_a_normal_event_is_listed_with_its_subject(
+    ms_graph: MsGraph, ms_user: User
+) -> None:
+    """Tests that the subject of an event with the default sensitivity, normal,
+    is listed. Other systems show it as the title of the event."""
+
+    t0 = datetime(year=2020, month=1, day=1, hour=0, tzinfo=UTC)
+    t1 = datetime(year=2020, month=1, day=1, hour=1, tzinfo=UTC)
+
+    event = CalendarEvent(
+        source=None,
+        interval=DatetimeInterval(start=t0, end=t1),
+        subject="Weekly planning",
+        free_busy_status=FreeBusyStatus.BUSY,
+    )
+    event_id = await ms_graph.create_event(ms_user.id, event)
+
+    events = await _list_events(ms_graph, ms_user.id, t0, t1)
+    assert events[event_id].subject == "Weekly planning"
+
+    await ms_graph.delete_event(ms_user.id, event_id)

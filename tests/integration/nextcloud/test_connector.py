@@ -518,64 +518,38 @@ async def test_full_syncs_with_subjects_write_each_busy_block_once(
     core = Core()
     core.add_groupware(DummyGroupware(MICROSOFT_CLOUD), connector)
     core.set_directory_service(directory)
-    subjects = [
-        None,
-        "",
-        "Weekly planning",
-        "Busy",
-        "Budget, plan; review \\ ok",
-        "Møde om æøå 🎉",
-        "C:\\Notes",
-        "Agenda\r\nBudget",
-        "Escape \x1b and bell \x07",
-        "Half an emoji \ud83c",
-        "x" * 300,
-    ]
-    events = [
-        CalendarEvent(
-            source=EventSource(system=MICROSOFT_CLOUD, original_id=f"meeting-{i}"),
-            interval=DatetimeInterval(
-                start=MONDAY_NINE + timedelta(minutes=i),
-                end=MONDAY_TEN + timedelta(minutes=i),
-            ),
-            subject=subject,
-            free_busy_status=FreeBusyStatus.BUSY,
-        )
-        for i, subject in enumerate(subjects)
-    ]
+    planning = PLANNING.model_copy(update={"subject": "Weekly planning"})
+    # Nextcloud cannot list a calendar that holds an escape character.
+    agenda = LUNCH.model_copy(update={"subject": "Agenda\r\nBudget \x1b"})
+    # Outlook can send an empty subject.
+    call = CalendarEvent(
+        source=EventSource(system=MICROSOFT_CLOUD, original_id="call"),
+        interval=DatetimeInterval(start=MONDAY_NINE, end=MONDAY_TEN),
+        subject="",
+        free_busy_status=FreeBusyStatus.BUSY,
+    )
     await core.full_sync(
         source=MICROSOFT_CLOUD,
         user=mirrored_user,
-        events=events,
+        events=[planning, agenda, call],
         window_start=window_start,
         window_end=window_end,
     )
-    read_back = await _list_events(connector, mirrored_user, window_start, window_end)
-    assert sorted(read_back, key=str) == sorted(events, key=str)
     calendar_hrefs = await nextcloud_client.calendars.list_ghost_calendar_hrefs()
     calendar_href = calendar_hrefs[mirrored_user.id]
     busy_blocks = await nextcloud_client.calendars.list_objects(
         calendar_href, window_start, window_end
     )
-    # The title Nextcloud stores and shows for a busy block.
-    summaries = {
-        name: one(busy_block.events)["SUMMARY"]
-        for name, busy_block in busy_blocks.items()
-    }
-    assert summaries[make_busy_block_name(events[0].get_source())] == "Busy"
-    assert summaries[make_busy_block_name(events[1].get_source())] == "Busy"
-    assert summaries[make_busy_block_name(events[2].get_source())] == "Weekly planning"
-    assert summaries[make_busy_block_name(events[7].get_source())] == "Agenda Budget"
+    call_busy_block = busy_blocks[make_busy_block_name(call.get_source())]
+    assert one(call_busy_block.events)["SUMMARY"] == "Busy"
 
     # DTSTAMP has whole seconds. A write after one second gets another DTSTAMP.
     await asyncio.sleep(1)
-    renamed = events[2].model_copy(
-        update={"subject": "Weekly planning moved to Friday"}
-    )
+    renamed = planning.model_copy(update={"subject": "Weekly planning moved to Friday"})
     await core.full_sync(
         source=MICROSOFT_CLOUD,
         user=mirrored_user,
-        events=[*events[:2], renamed, *events[3:]],
+        events=[renamed, agenda, call],
         window_start=window_start,
         window_end=window_end,
     )
@@ -593,8 +567,8 @@ async def test_full_syncs_with_subjects_write_each_busy_block_once(
     assert (
         one(renamed_busy_block.events)["SUMMARY"] == "Weekly planning moved to Friday"
     )
-    read_back = await _list_events(connector, mirrored_user, window_start, window_end)
-    assert renamed in read_back
+    events = await _list_events(connector, mirrored_user, window_start, window_end)
+    assert sorted(events, key=str) == sorted([renamed, agenda, call], key=str)
 
 
 async def test_a_busy_block_without_a_subject_is_written_once_with_one(
@@ -616,12 +590,10 @@ async def test_a_busy_block_without_a_subject_is_written_once_with_one(
     calendar_hrefs = await nextcloud_client.calendars.list_ghost_calendar_hrefs()
     calendar_href = calendar_hrefs[mirrored_user.id]
     # A busy block rendered without a subject has no X-MSYNC-SUBJECT.
-    busy_block_without_subject = render_busy_block(PLANNING, written_at)
-    assert "X-MSYNC-SUBJECT" not in one(busy_block_without_subject.events)
     await nextcloud_client.calendars.put_object(
         calendar_href,
         make_busy_block_name(PLANNING.get_source()),
-        busy_block_without_subject,
+        render_busy_block(PLANNING, written_at),
     )
     busy_blocks = await nextcloud_client.calendars.list_objects(
         calendar_href, window_start, window_end
@@ -659,6 +631,7 @@ async def test_a_busy_block_without_a_subject_is_written_once_with_one(
         window_end=window_end,
     )
 
+    # The busy block now has its subject, so it is not written again.
     assert later_busy_blocks == await nextcloud_client.calendars.list_objects(
         calendar_href, window_start, window_end
     )

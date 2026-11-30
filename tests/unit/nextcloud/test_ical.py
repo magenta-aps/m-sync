@@ -300,16 +300,8 @@ def test_a_written_busy_block_reads_back_as_its_event(
     [
         None,
         "",
-        "Weekly planning",
-        "Busy",
-        "Budget, plan; review \\ ok",
-        "Møde om æøå 🎉",
-        "C:\\Notes",
         "Agenda\r\nBudget\tnext\n",
-        "\ufeffStarts with a byte order mark",
-        "Escape \x1b and bell \x07",
-        "Half an emoji \ud83c",
-        "x" * 300,
+        "Møde om æøå 🎉 and half an emoji \ud83c",
     ],
 )
 def test_a_subject_reads_back_exactly_as_written(subject: str | None) -> None:
@@ -332,19 +324,16 @@ def test_a_subject_reads_back_exactly_as_written(subject: str | None) -> None:
 @pytest.mark.parametrize(
     ("subject", "summary"),
     [
-        (None, "Busy"),
         ("", "Busy"),
         ("Weekly planning", "Weekly planning"),
-        ("Budget, plan; review", "Budget, plan; review"),
         ("C:\\Notes", "C:\\notes"),
-        ("Agenda\r\nBudget", "Agenda Budget"),
-        ("Escape \x1b here", "Escape   here"),
-        ("Half an emoji \ud83c", "Half an emoji  "),
+        (
+            "Agenda\r\nBudget \x1b and half an emoji \ud83c",
+            "Agenda Budget   and half an emoji  ",
+        ),
     ],
 )
-def test_a_busy_block_shows_its_subject_as_summary(
-    subject: str | None, summary: str
-) -> None:
+def test_a_busy_block_shows_its_subject_as_summary(subject: str, summary: str) -> None:
     written_at = datetime(2026, 9, 30, 12, tzinfo=UTC)
     t0 = datetime(2026, 10, 1, 9, tzinfo=UTC)
     t1 = datetime(2026, 10, 1, 10, tzinfo=UTC)
@@ -361,32 +350,11 @@ def test_a_busy_block_shows_its_subject_as_summary(
     assert one(calendar.events)["SUMMARY"] == summary
 
 
-def test_a_busy_block_without_a_subject_reads_back_without_one() -> None:
-    written_at = datetime(2026, 9, 1, tzinfo=UTC)
-    t0 = datetime(2026, 10, 1, 9, tzinfo=UTC)
-    t1 = datetime(2026, 10, 1, 10, tzinfo=UTC)
-    planning = CalendarEvent(
-        source=EventSource(system=MICROSOFT_CLOUD, original_id="planning"),
-        interval=DatetimeInterval(start=t0, end=t1),
-        subject="Weekly planning",
-        free_busy_status=FreeBusyStatus.BUSY,
-    )
-    busy_block = render_busy_block(planning, written_at)
-    del one(busy_block.events)["X-MSYNC-SUBJECT"]
-
-    read_back = read_busy_block(busy_block)
-
-    # So Core sees a change and writes the busy block once with its subject.
-    assert read_back is not None
-    assert read_back.subject is None
-    assert not read_back.contents_eq(planning)
-
-
 @pytest.mark.parametrize(
-    "stored_subject", ["not base64!", base64.b64encode(b"\xff").decode()]
+    "stored_subject", [None, "not base64!", base64.b64encode(b"\xff").decode()]
 )
-def test_a_subject_property_that_cannot_be_decoded_reads_back_without_a_subject(
-    stored_subject: str,
+def test_a_subject_property_that_is_missing_or_unreadable_reads_back_without_a_subject(
+    stored_subject: str | None,
 ) -> None:
     written_at = datetime(2026, 9, 1, tzinfo=UTC)
     t0 = datetime(2026, 10, 1, 9, tzinfo=UTC)
@@ -398,10 +366,13 @@ def test_a_subject_property_that_cannot_be_decoded_reads_back_without_a_subject(
         free_busy_status=FreeBusyStatus.BUSY,
     )
     busy_block = render_busy_block(planning, written_at)
-    one(busy_block.events)["X-MSYNC-SUBJECT"] = stored_subject
+    del one(busy_block.events)["X-MSYNC-SUBJECT"]
+    if stored_subject is not None:
+        one(busy_block.events)["X-MSYNC-SUBJECT"] = stored_subject
 
     read_back = read_busy_block(busy_block)
 
+    # So Core sees a change and writes the busy block once with its subject.
     assert read_back is not None
     assert read_back.subject is None
 

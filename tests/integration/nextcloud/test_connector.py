@@ -37,6 +37,7 @@ from sync.model import (
     User,
 )
 from sync.nextcloud.ical import (
+    make_busy_block_name,
     read_busy_block_timestamp,
     render_busy_block,
 )
@@ -498,6 +499,161 @@ async def test_full_syncs_through_core_make_the_ghost_calendar_follow_the_source
 
     # A full sync with nothing new writes nothing, so no busy block changes.
     assert busy_blocks == await nextcloud_client.calendars.list_objects(
+        calendar_href, window_start, window_end
+    )
+
+
+async def test_full_syncs_with_subjects_write_each_busy_block_once(
+    nextcloud_client: NextcloudClient,
+    connector: GroupwareConnector,
+    mirrored_user: User,
+) -> None:
+    window_start = datetime(2030, 1, 6, tzinfo=UTC)
+    window_end = datetime(2030, 1, 9, tzinfo=UTC)
+    directory = DummyDirectoryService()
+    directory.group_ids["msync-microsoft_cloud-nextcloud"] = "mirrored-users"
+    directory.group_members["mirrored-users"] = [mirrored_user]
+    core = Core(directory, DummyGroupware(MICROSOFT_CLOUD), connector)
+    subjects = [
+        None,
+        "",
+        "Weekly planning",
+        "Busy",
+        "Budget, plan; review \\ ok",
+        "Møde om æøå 🎉",
+        "C:\\Notes",
+        "Agenda\r\nBudget",
+        "Escape \x1b and bell \x07",
+        "Half an emoji \ud83c",
+        "x" * 300,
+    ]
+    events = [
+        CalendarEvent(
+            source=EventSource(system=MICROSOFT_CLOUD, original_id=f"meeting-{i}"),
+            interval=DatetimeInterval(
+                start=MONDAY_NINE + timedelta(minutes=i),
+                end=MONDAY_TEN + timedelta(minutes=i),
+            ),
+            subject=subject,
+            free_busy_status=FreeBusyStatus.BUSY,
+        )
+        for i, subject in enumerate(subjects)
+    ]
+    await core.full_sync(
+        source=MICROSOFT_CLOUD,
+        user=mirrored_user,
+        events=events,
+        window_start=window_start,
+        window_end=window_end,
+    )
+    read_back = await _list_events(connector, mirrored_user, window_start, window_end)
+    assert sorted(read_back, key=str) == sorted(events, key=str)
+    calendar_hrefs = await nextcloud_client.calendars.list_ghost_calendar_hrefs()
+    calendar_href = calendar_hrefs[mirrored_user.id]
+    busy_blocks = await nextcloud_client.calendars.list_objects(
+        calendar_href, window_start, window_end
+    )
+    # The title Nextcloud stores and shows for a busy block.
+    summaries = {
+        name: one(busy_block.events)["SUMMARY"]
+        for name, busy_block in busy_blocks.items()
+    }
+    assert summaries[make_busy_block_name(events[0].get_source())] == "Busy"
+    assert summaries[make_busy_block_name(events[1].get_source())] == "Busy"
+    assert summaries[make_busy_block_name(events[2].get_source())] == "Weekly planning"
+    assert summaries[make_busy_block_name(events[7].get_source())] == "Agenda Budget"
+
+    # DTSTAMP has whole seconds. A write after one second gets another DTSTAMP.
+    await asyncio.sleep(1)
+    renamed = events[2].model_copy(
+        update={"subject": "Weekly planning moved to Friday"}
+    )
+    await core.full_sync(
+        source=MICROSOFT_CLOUD,
+        user=mirrored_user,
+        events=[*events[:2], renamed, *events[3:]],
+        window_start=window_start,
+        window_end=window_end,
+    )
+
+    # Only the renamed event is written again.
+    later_busy_blocks = await nextcloud_client.calendars.list_objects(
+        calendar_href, window_start, window_end
+    )
+    changed = [
+        later_busy_blocks[name] != busy_block
+        for name, busy_block in busy_blocks.items()
+    ]
+    assert changed.count(True) == 1
+    renamed_busy_block = later_busy_blocks[make_busy_block_name(renamed.get_source())]
+    assert (
+        one(renamed_busy_block.events)["SUMMARY"] == "Weekly planning moved to Friday"
+    )
+    read_back = await _list_events(connector, mirrored_user, window_start, window_end)
+    assert renamed in read_back
+
+
+async def test_a_busy_block_without_a_subject_is_written_once_with_one(
+    nextcloud_client: NextcloudClient,
+    connector: GroupwareConnector,
+    mirrored_user: User,
+) -> None:
+    window_start = datetime(2030, 1, 6, tzinfo=UTC)
+    window_end = datetime(2030, 1, 9, tzinfo=UTC)
+    written_at = datetime(2030, 1, 1, tzinfo=UTC)
+    directory = DummyDirectoryService()
+    directory.group_ids["msync-microsoft_cloud-nextcloud"] = "mirrored-users"
+    directory.group_members["mirrored-users"] = [mirrored_user]
+    core = Core(directory, DummyGroupware(MICROSOFT_CLOUD), connector)
+    planning = PLANNING.model_copy(update={"subject": "Weekly planning"})
+    await connector.create_events(mirrored_user, [LUNCH])
+    calendar_hrefs = await nextcloud_client.calendars.list_ghost_calendar_hrefs()
+    calendar_href = calendar_hrefs[mirrored_user.id]
+    # A busy block rendered without a subject has no X-MSYNC-SUBJECT.
+    busy_block_without_subject = render_busy_block(PLANNING, written_at)
+    assert "X-MSYNC-SUBJECT" not in one(busy_block_without_subject.events)
+    await nextcloud_client.calendars.put_object(
+        calendar_href,
+        make_busy_block_name(PLANNING.get_source()),
+        busy_block_without_subject,
+    )
+    busy_blocks = await nextcloud_client.calendars.list_objects(
+        calendar_href, window_start, window_end
+    )
+
+    await core.full_sync(
+        source=MICROSOFT_CLOUD,
+        user=mirrored_user,
+        events=[planning, LUNCH],
+        window_start=window_start,
+        window_end=window_end,
+    )
+
+    # Only the old busy block is written again, now with its subject.
+    later_busy_blocks = await nextcloud_client.calendars.list_objects(
+        calendar_href, window_start, window_end
+    )
+    changed = [
+        later_busy_blocks[name] != busy_block
+        for name, busy_block in busy_blocks.items()
+    ]
+    assert changed.count(True) == 1
+    planning_busy_block = later_busy_blocks[make_busy_block_name(PLANNING.get_source())]
+    assert one(planning_busy_block.events)["SUMMARY"] == "Weekly planning"
+    events = await _list_events(connector, mirrored_user, window_start, window_end)
+    assert sorted(events, key=str) == sorted([planning, LUNCH], key=str)
+
+    # DTSTAMP has whole seconds. A write after one second gets another DTSTAMP.
+    await asyncio.sleep(1)
+    await core.full_sync(
+        source=MICROSOFT_CLOUD,
+        user=mirrored_user,
+        events=[planning, LUNCH],
+        window_start=window_start,
+        window_end=window_end,
+    )
+
+    assert later_busy_blocks == await nextcloud_client.calendars.list_objects(
         calendar_href, window_start, window_end
     )
 

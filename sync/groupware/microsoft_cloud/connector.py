@@ -110,16 +110,24 @@ class MicrosoftCloudGroupware:
     def get_webhooks_mount(self) -> Mount:
         return Mount("/ms_cloud", routes=[])
 
-    def get_events(
+    async def get_events(
         self,
         user: User,
         window_start: datetime,
         window_end: datetime,
     ) -> AsyncIterator[CalendarEvent]:
-        _ = user
-        _ = window_start
-        _ = window_end
-        raise NotImplementedError
+        """Every event in the user's calendar that overlaps the window, both
+        the ones Microsoft owns and the ones copied from other systems."""
+
+        async for item in self._client.list_calendar_events(
+            user_id=user.id,
+            window_start=window_start,
+            window_end=window_end,
+        ):
+            if isinstance(item, DeltaLink):
+                continue
+            _, event = item
+            yield event
 
     async def update_user_list(self, users: set[User]) -> None:
         async with self._database() as session:
@@ -127,19 +135,38 @@ class MicrosoftCloudGroupware:
             await session.commit()
 
     async def create_events(self, user: User, events: list[CalendarEvent]) -> None:
-        _ = user
-        _ = events
-        raise NotImplementedError
+        """Copy each event into the user's calendar, keeping its source so
+        later deletes and updates can find the copy."""
+
+        for event in events:
+            _ = await self._client.create_event(user.id, event)
 
     async def delete_events(self, user: User, events: list[EventSource]) -> None:
-        _ = user
-        _ = events
-        raise NotImplementedError
+        """Delete every copy of each source event from the user's calendar. A
+        source event with no copy is left alone."""
+
+        for source in events:
+            for event_id in await self._find_copies(user, source):
+                await self._client.delete_event(user.id, event_id)
 
     async def update_events(self, user: User, updates: list[CalendarEvent]) -> None:
-        _ = user
-        _ = updates
-        raise NotImplementedError
+        """Overwrite every copy of each event in the user's calendar. An event
+        with no copy is left for the next full sync to create."""
+
+        for event in updates:
+            for event_id in await self._find_copies(user, event.get_source()):
+                await self._client.update_event(user.id, event_id, event)
+
+    async def _find_copies(self, user: User, source: EventSource) -> list[str]:
+        event_ids = await self._client.find_event_ids(user.id, source)
+        if not event_ids:
+            logger.info(
+                "no copy of event",
+                user_id=user.id,
+                system=source.system,
+                original_id=source.original_id,
+            )
+        return event_ids
 
     async def _full_sync(self, lock: UserLock):
         logger.debug(

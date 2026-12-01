@@ -6,6 +6,9 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from more_itertools import one
+from msgraph.generated.models.event import (  # pyright: ignore[reportMissingTypeStubs]
+    Event as _GraphEvent,
+)
 
 from sync.config import Settings
 from sync.model import (
@@ -22,6 +25,22 @@ from sync.ms_graph import DeltaLink, MsGraph, RealMsGraph
 
 _AUCKLAND = ZoneInfo("Pacific/Auckland")
 _CPH = ZoneInfo("Europe/Copenhagen")
+
+
+_T0 = datetime(year=2020, month=1, day=1, hour=0, tzinfo=UTC)
+_T1 = datetime(year=2020, month=1, day=1, hour=1, tzinfo=UTC)
+_T2 = datetime(year=2020, month=1, day=1, hour=2, tzinfo=UTC)
+
+
+def _borrowed_event(original_id: str | None = None) -> CalendarEvent:
+    return CalendarEvent(
+        source=EventSource(
+            system=GroupwareSystemName("test"),
+            original_id=original_id or str(uuid4()),
+        ),
+        interval=DatetimeInterval(start=_T0, end=_T1),
+        free_busy_status=FreeBusyStatus.BUSY,
+    )
 
 
 async def _list_events(
@@ -152,7 +171,7 @@ async def test_create_then_delete_borrowed_event(
     source intact, and that a deleted event no longer does.
 
     Deleting requires the event ID that Microsoft assigned, which is also
-    returned by `create_event`."""
+    returned by `create_event`. Deleting or updating it after is no error."""
 
     t0 = datetime(year=2020, month=1, day=1, hour=0, tzinfo=UTC)
     t1 = datetime(year=2020, month=1, day=1, hour=1, tzinfo=UTC)
@@ -174,6 +193,10 @@ async def test_create_then_delete_borrowed_event(
 
     events_after = await _list_events(ms_graph, ms_user.id, t0, t1)
     assert event_id not in events_after
+
+    # an event that is already gone is no error
+    await ms_graph.delete_event(ms_user.id, event_id)
+    await ms_graph.update_event(ms_user.id, event_id, event)
 
 
 async def test_full_day_event_round_trips(ms_graph: MsGraph, ms_user: User) -> None:
@@ -258,3 +281,137 @@ async def test_a_normal_event_is_listed_with_its_subject(
     assert events[event_id].subject == "Weekly planning"
 
     await ms_graph.delete_event(ms_user.id, event_id)
+
+
+async def test_find_event_ids_tells_sources_apart(
+    ms_graph: MsGraph, ms_user: User
+) -> None:
+    """Tests that each borrowed event is found by its own source, which is how
+    deletes and updates from other systems reach the copy. That holds for
+    original IDs that only differ in case, and for one longer than the 255
+    characters Graph can filter on, which is also listed in full. A source with
+    no copy finds nothing."""
+
+    original_id = f"Case-{uuid4()}"
+    events = [
+        _borrowed_event(original_id),
+        _borrowed_event(original_id.lower()),
+        _borrowed_event(original_id + "x" * 300),
+    ]
+    event_ids = [await ms_graph.create_event(ms_user.id, event) for event in events]
+
+    try:
+        listed = await _list_events(ms_graph, ms_user.id, _T0, _T1)
+        for event, event_id in zip(events, event_ids, strict=True):
+            source = event.get_source()
+            assert await ms_graph.find_event_ids(ms_user.id, source) == [event_id]
+            assert listed[event_id].source == source
+
+        other_system = EventSource(
+            system=GroupwareSystemName("other"), original_id=original_id
+        )
+        assert await ms_graph.find_event_ids(ms_user.id, other_system) == []
+    finally:
+        for event_id in event_ids:
+            await ms_graph.delete_event(ms_user.id, event_id)
+
+
+async def test_update_event_keeps_the_source(ms_graph: MsGraph, ms_user: User) -> None:
+    """Tests that an update overwrites the contents of a borrowed event, while
+    its source stays, so the event can still be found and listed as a copy. The
+    original ID holds a colon, like the separator in the stored source."""
+
+    event = _borrowed_event(f"with:colon-{uuid4()}").model_copy(
+        update={"subject": "Weekly planning"}
+    )
+    event_id = await ms_graph.create_event(ms_user.id, event)
+
+    try:
+        # moved, made tentative and with its subject cleared
+        updated = event.model_copy(
+            update={
+                "interval": DatetimeInterval(start=_T1, end=_T2),
+                "subject": None,
+                "free_busy_status": FreeBusyStatus.TENTATIVE,
+            }
+        )
+        await ms_graph.update_event(ms_user.id, event_id, updated)
+
+        events = await _list_events(ms_graph, ms_user.id, _T0, _T2)
+        assert events[event_id] == updated
+        assert await ms_graph.find_event_ids(ms_user.id, event.get_source()) == [
+            event_id
+        ]
+    finally:
+        await ms_graph.delete_event(ms_user.id, event_id)
+
+
+async def test_update_event_between_timed_and_full_day(
+    ms_graph: MsGraph, ms_user: User
+) -> None:
+    """Tests that an update can turn a timed event into a full-day event and
+    back, which changes the start, the end and the full-day flag at once."""
+
+    timed = _borrowed_event()
+    full_day = timed.model_copy(
+        update={
+            "interval": FullDayInterval(start=date(2020, 1, 1), end=date(2020, 1, 2))
+        }
+    )
+    event_id = await ms_graph.create_event(ms_user.id, timed)
+
+    try:
+        window_start = datetime(2019, 12, 31, tzinfo=UTC)
+        window_end = datetime(2020, 1, 3, tzinfo=UTC)
+        for expected in (full_day, timed):
+            await ms_graph.update_event(ms_user.id, event_id, expected)
+            events = await _list_events(ms_graph, ms_user.id, window_start, window_end)
+            assert events[event_id] == expected
+    finally:
+        await ms_graph.delete_event(ms_user.id, event_id)
+
+
+async def test_update_event_turns_off_the_reminder(
+    ms_graph: MsGraph, ms_user: User
+) -> None:
+    """Tests that an update turns off a reminder the user turned on for a copy,
+    since the original already reminds of it."""
+
+    # only the SDK can see the reminder and turn it on, like a user can in
+    # Outlook
+    assert isinstance(ms_graph, RealMsGraph)
+    event = _borrowed_event().model_copy(update={"subject": "Weekly planning"})
+    event_id = await ms_graph.create_event(ms_user.id, event)
+
+    try:
+        builder = ms_graph._sdk_client.users.by_user_id(  # pyright: ignore[reportPrivateUsage]
+            ms_user.id
+        ).events.by_event_id(event_id)
+        _ = await builder.patch(_GraphEvent(is_reminder_on=True))
+
+        await ms_graph.update_event(ms_user.id, event_id, event)
+
+        updated = await builder.get()
+        assert updated is not None
+        assert updated.is_reminder_on is False
+    finally:
+        await ms_graph.delete_event(ms_user.id, event_id)
+
+
+async def test_long_subject_round_trips(ms_graph: MsGraph, ms_user: User) -> None:
+    """Tests that a copy of an event with a subject longer than Microsoft keeps
+    is listed equal to the event, so it is not updated on every full sync."""
+
+    event = CalendarEvent(
+        source=_borrowed_event().source,
+        interval=DatetimeInterval(start=_T0, end=_T1),
+        subject="x" * 300,
+        free_busy_status=FreeBusyStatus.BUSY,
+    )
+    event_id = await ms_graph.create_event(ms_user.id, event)
+
+    try:
+        events = await _list_events(ms_graph, ms_user.id, _T0, _T1)
+        assert events[event_id] == event
+    finally:
+        await ms_graph.delete_event(ms_user.id, event_id)

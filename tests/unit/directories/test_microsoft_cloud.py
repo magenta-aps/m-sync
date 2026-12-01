@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: MPL-2.0
 
 
+from typing import cast
+
 import pytest
 from more_itertools import one
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sync.core import Core
 from sync.directories.microsoft_cloud import (
@@ -26,7 +29,9 @@ def dummy_ms_graph() -> DummyMsGraph:
 
 @pytest.fixture
 def directory(dummy_ms_graph: DummyMsGraph, core: Core) -> MicrosoftCloudDirectory:
-    return MicrosoftCloudDirectory(dummy_ms_graph, core)
+    return MicrosoftCloudDirectory(
+        dummy_ms_graph, cast(async_sessionmaker[AsyncSession], object()), core
+    )
 
 
 async def test_list_group_members_resolves_name_to_id(

@@ -3,10 +3,18 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from datetime import timedelta
 
 import structlog
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sync.core import Core
+from sync.directories.database import (
+    acquire_refresh_job,
+    commit_refresh_job,
+    create_tables_if_not_exists,
+    release_refresh_job,
+)
 
 from ..model import Group, User
 from ..ms_graph import MsGraph
@@ -23,17 +31,37 @@ class GroupNotFoundError(Exception):
 
 class MicrosoftCloudDirectory:
     _client: MsGraph
+    _database: async_sessionmaker[AsyncSession]
     _core: Core
 
-    def __init__(self, client: MsGraph, core: Core) -> None:
+    def __init__(
+        self, client: MsGraph, database: async_sessionmaker[AsyncSession], core: Core
+    ) -> None:
         self._client = client
+        self._database = database
         self._core = core
+
+    async def setup(self) -> None:
+        await create_tables_if_not_exists(self._database)
 
     async def run(self) -> None:
         while True:
-            logger.info("refreshing user list")
-            await self._core.update_user_list()
-            await asyncio.sleep(5)
+            lock = await acquire_refresh_job(
+                self._database, backoff=timedelta(seconds=5), timeout=timedelta(hours=1)
+            )
+            if lock is None:
+                await asyncio.sleep(5)
+                continue
+            try:
+                logger.info("refreshing user list")
+                await self._core.update_user_list()
+                await commit_refresh_job(
+                    self._database, lock, period=timedelta(minutes=1)
+                )
+            except Exception:
+                logger.exception("refresh job failed")
+            finally:
+                await release_refresh_job(self._database, lock)
 
     def list_groups(self) -> AsyncIterator[Group]:
         return self._client.list_groups(GROUP_PREFIX)

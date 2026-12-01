@@ -38,7 +38,7 @@ async def test_refresh_user_list_from_directory(
     client.group_members["group-1"] = [User(name="genurshk", id="user-1")]
 
     core = Core()
-    directory = MicrosoftCloudDirectory(client, core)
+    directory = MicrosoftCloudDirectory(client, database, core)
     groupware = MicrosoftCloudGroupware(client, database, settings, core)
 
     core.set_directory_service(directory)

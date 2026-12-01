@@ -43,7 +43,7 @@ def main() -> Starlette:
     settings = get_settings()
     database_engine = make_database_engine(settings)
     core = Core()
-    directory_service = _make_dir_service_connector(settings, core)
+    directory_service = _make_dir_service_connector(settings, database_engine, core)
     groupware = list(_make_groupware_connectors(settings, database_engine, core))
     core.set_directory_service(directory_service)
     core.add_groupware(*groupware)
@@ -86,6 +86,7 @@ async def _make_app_lifetime(
 ) -> AsyncGenerator[AppState]:
     for connector in groupware:
         await connector.setup()
+    await directory_service.setup()
     try:
         async with asyncio.TaskGroup() as tg:
             tasks = [tg.create_task(connector.run()) for connector in groupware]
@@ -98,13 +99,14 @@ async def _make_app_lifetime(
 
 
 def _make_dir_service_connector(
-    settings: Settings, core: Core
+    settings: Settings, database_engine: AsyncEngine, core: Core
 ) -> DirectoryServiceConnector:
     match settings.directory_service:
         case DirectoryServiceName.DUMMY:
             raise NotImplementedError
         case DirectoryServiceName.MICROSOFT_CLOUD:
-            return MicrosoftCloudDirectory(RealMsGraph(settings), core)
+            sessionmaker = make_sessionmaker(database_engine)
+            return MicrosoftCloudDirectory(RealMsGraph(settings), sessionmaker, core)
 
 
 def _make_groupware_connectors(

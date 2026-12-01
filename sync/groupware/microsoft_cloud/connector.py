@@ -3,7 +3,7 @@
 
 
 import asyncio
-from asyncio import CancelledError, Event, Semaphore, TaskGroup
+from asyncio import CancelledError, Semaphore, TaskGroup
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Final
@@ -67,24 +67,22 @@ class MicrosoftCloudGroupware:
         async with self._database() as session:
             await create_schema_if_not_exists(session)
 
-    async def run(self, stop: Event | None = None) -> None:
+    async def run(self) -> None:
+        """Runs the connector's scheduling loop indefinitely.
+
+        If you need cancellation, wrap this call in a task."""
         logger.info("started connector")
         semaphore = Semaphore(_MAX_ACTIVE_JOBS)
-        async with TaskGroup() as tg:
-            while stop is None or not stop.is_set():
-                # checking if the semaphore is locked lets us re-check the stop
-                # signal instead of hanging indefinitely. Checking before
-                # acquiring is fine, because this async task cannot be suspended
-                # between this call to .locked() and the subsequent call to .acquire()
-                if semaphore.locked():
-                    logger.debug("max number of jobs reached")
-                    await asyncio.sleep(_SCHEDULER_POLL_PERIOD.total_seconds())
-                    continue
-                _ = await semaphore.acquire()
-                # the job acquires its own lock, so a job cancelled before it
-                # starts cannot strand one. See `_sync_job`.
-                _ = tg.create_task(self._sync_job(semaphore))
-        logger.info("stop signal received")
+        try:
+            async with TaskGroup() as tg:
+                while True:
+                    _ = await semaphore.acquire()
+                    # the job acquires its own lock, so a job cancelled
+                    # before it starts cannot strand one. See `_sync_job`.
+                    _ = tg.create_task(self._sync_job(semaphore))
+        except CancelledError:
+            logger.info("cancellation received, stopping connector")
+            raise
 
     async def _sync_job(self, semaphore: Semaphore) -> None:
         """Acquire and run one user's job, releasing its lock on every outcome.

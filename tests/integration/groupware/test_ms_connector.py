@@ -3,7 +3,6 @@
 
 
 import asyncio
-from asyncio import Event
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -127,8 +126,7 @@ async def test_full_sync_scheduled(
 
     # queueing the user makes the full-sync due almost immediately
     await groupware.update_user_list({ms_user})
-    stop = Event()
-    run_task = asyncio.create_task(groupware.run(stop))
+    run_task = asyncio.create_task(groupware.run())
 
     @retry(
         wait=wait_fixed(0.5),
@@ -157,5 +155,8 @@ async def test_full_sync_scheduled(
     try:
         await assert_full_sync_reached_mirror()
     finally:
-        stop.set()
-        await run_task
+        # `run` runs until it is cancelled, and re-raises the cancellation
+        # once its outstanding sync jobs have been cancelled and awaited
+        _ = run_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run_task

@@ -3,7 +3,9 @@
 
 """Utilities for talking with Microsoft Cloud Services"""
 
-from collections.abc import AsyncIterator, Sequence
+import hashlib
+from collections.abc import AsyncIterator, Generator, Sequence
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Protocol, Self, override
 
@@ -19,6 +21,9 @@ from msgraph.generated.models.event import (  # pyright: ignore[reportMissingTyp
 from msgraph.generated.models.free_busy_status import (  # pyright: ignore[reportMissingTypeStubs]
     FreeBusyStatus as _GraphFreeBusyStatus,
 )
+from msgraph.generated.models.o_data_errors.o_data_error import (  # pyright: ignore[reportMissingTypeStubs]
+    ODataError,
+)
 from msgraph.generated.models.sensitivity import (  # pyright: ignore[reportMissingTypeStubs]
     Sensitivity as _GraphSensitivity,
 )
@@ -27,6 +32,9 @@ from msgraph.generated.models.single_value_legacy_extended_property import (  # 
 )
 from msgraph.generated.users.item.calendar_view.delta.delta_request_builder import (  # pyright: ignore[reportMissingTypeStubs]
     DeltaRequestBuilder as _CalendarDeltaRequestBuilder,
+)
+from msgraph.generated.users.item.events.events_request_builder import (  # pyright: ignore[reportMissingTypeStubs]
+    EventsRequestBuilder as _EventsRequestBuilder,
 )
 from msgraph.graph_service_client import GraphServiceClient
 
@@ -55,6 +63,12 @@ already made could no longer be found."""
 _SOURCE_PROPERTY_ID = f"String {_PROPERTY_SET} Name msyncSource"
 """A named extended property that holds the source of a borrowed event, as
 written by `_format_source`."""
+
+_SOURCE_HASH_PROPERTY_ID = f"String {_PROPERTY_SET} Name msyncSourceHash"
+"""A named extended property that holds `_hash_source` of a borrowed event,
+which is how deletes and updates find the copy of an event. Graph cannot filter
+on the source itself, since its filter ignores case and finds nothing longer
+than 255 characters."""
 
 
 logger = structlog.stdlib.get_logger()
@@ -259,24 +273,19 @@ class RealMsGraph(MsGraph):
         """Creates an event on the user's calendar.
 
         If the event's `source` field is set, it will be added to the Microsoft
-        calendar in an extended property. This lets you distinguish between an event
+        calendar in extended properties. This lets you distinguish between an event
         owned by Microsoft and one that is borrowed."""
 
-        interval = interval_to_graph_interval(event.interval)
-        graph_event = _GraphEvent(
-            subject=event.subject,
-            is_all_day=interval.is_all_day,
-            show_as=_msync_free_busy_to_graph_free_busy(event.free_busy_status),
-            start=interval.start,
-            end=interval.end,
-            single_value_extended_properties=[
+        graph_event = _make_graph_event(event)
+        if event.source is not None:
+            graph_event.single_value_extended_properties = [
                 SingleValueLegacyExtendedProperty(
                     id=_SOURCE_PROPERTY_ID, value=_format_source(event.source)
                 ),
+                SingleValueLegacyExtendedProperty(
+                    id=_SOURCE_HASH_PROPERTY_ID, value=_hash_source(event.source)
+                ),
             ]
-            if event.source is not None
-            else None,
-        )
         event_handle = await self._sdk_client.users.by_user_id(user_id).events.post(
             graph_event
         )
@@ -293,17 +302,89 @@ class RealMsGraph(MsGraph):
 
     @override
     async def delete_event(self, user_id: str, event_id: str) -> None:
-        await (
-            self._sdk_client.users.by_user_id(user_id)
-            .events.by_event_id(event_id)
-            .delete()
+        with _ignore_not_found():
+            await (
+                self._sdk_client.users.by_user_id(user_id)
+                .events.by_event_id(event_id)
+                .delete()
+            )
+
+    @override
+    async def update_event(
+        self,
+        user_id: str,
+        event_id: str,
+        event: CalendarEvent,
+    ) -> None:
+        with _ignore_not_found():
+            _ = await (
+                self._sdk_client.users.by_user_id(user_id)
+                .events.by_event_id(event_id)
+                .patch(_make_graph_event(event))
+            )
+
+    @override
+    async def find_event_ids(self, user_id: str, source: EventSource) -> list[str]:
+        query_params = _EventsRequestBuilder.EventsRequestBuilderGetQueryParameters(
+            filter=(
+                "singleValueExtendedProperties/Any(ep: "
+                f"ep/id eq '{_SOURCE_HASH_PROPERTY_ID}' "
+                f"and ep/value eq '{_hash_source(source)}')"
+            ),
+            select=["id"],
         )
+        config = RequestConfiguration(query_parameters=query_params)
+        builder = self._sdk_client.users.by_user_id(user_id).events
+        return [
+            event.id
+            async for event in paginate(builder, config)
+            if not isinstance(event, DeltaLink)
+            if event.id is not None
+        ]
+
+
+@contextmanager
+def _ignore_not_found() -> Generator[None]:
+    """Lets a call on an event that is already gone pass, since the user may
+    delete an event in Outlook at any time."""
+
+    try:
+        yield
+    except ODataError as error:
+        # a 404 can also mean that the user is unknown, which is a real error
+        if error.error is None or error.error.code != "ErrorItemNotFound":
+            raise
+
+
+def _make_graph_event(event: CalendarEvent) -> _GraphEvent:
+    """The contents of an event, without its source."""
+
+    interval = interval_to_graph_interval(event.interval)
+    return _GraphEvent(
+        # a copy reminds of nothing, since the original already does
+        is_reminder_on=False,
+        # TODO: a copy the user makes private in Outlook is listed without its
+        #   subject, so it differs from its source and is updated on every full
+        #   sync, until Core detects changes some other way than by contents
+        # a patch leaves out a subject of None and keeps the old one, while an
+        # empty subject clears it
+        subject=event.subject or "",
+        is_all_day=interval.is_all_day,
+        show_as=_msync_free_busy_to_graph_free_busy(event.free_busy_status),
+        start=interval.start,
+        end=interval.end,
+    )
 
 
 def _format_source(source: EventSource) -> str:
     # a system name is only letters, digits and underscores, as in the names of
     # the sync groups, so the two parts can always be told apart
     return f"{source.system}:{source.original_id}"
+
+
+def _hash_source(source: EventSource) -> str:
+    # see `_SOURCE_HASH_PROPERTY_ID` for why copies are found by a hash
+    return hashlib.sha256(_format_source(source).encode()).hexdigest()
 
 
 def _msync_free_busy_to_graph_free_busy(status: FreeBusyStatus) -> _GraphFreeBusyStatus:

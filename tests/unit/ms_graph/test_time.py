@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 
 from datetime import UTC, date, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 from msgraph.generated.models.date_time_time_zone import (  # pyright: ignore[reportMissingTypeStubs]
@@ -47,6 +48,15 @@ def test_graph_datetime_timezone_not_utc_raises() -> None:
 
 def test_datetime_to_graph_datetime_timezone() -> None:
     dt = datetime(2026, 2, 9, tzinfo=UTC)
+
+    dt_tz = datetime_to_graph_datetime_timezone(dt)
+
+    assert dt_tz.date_time == "2026-02-09T00:00:00"
+    assert dt_tz.time_zone == "UTC"
+
+
+def test_datetime_to_graph_datetime_timezone_converts_to_utc() -> None:
+    dt = datetime(2026, 2, 9, 1, tzinfo=ZoneInfo("Europe/Copenhagen"))
 
     dt_tz = datetime_to_graph_datetime_timezone(dt)
 

@@ -361,3 +361,54 @@ async def test_full_sync_other_system_not_affected(
     assert u1 not in system_beta.deleted_events
     assert u1 not in system_beta.created_events
     assert u1 not in system_beta.updated_events
+
+
+async def test_full_sync_copies_in_source_not_synced(
+    directory: DummyDirectoryService,
+    system_alpha: DummyGroupware,
+    system_beta: DummyGroupware,
+    core: Core,
+):
+    """
+    Tests that a full sync only syncs the source's own events, and ignores
+    copies in the source from another system, as happens after the sync
+    direction is flipped. They must not be copied back to the mirror.
+    """
+    t0 = datetime(2020, 1, 1, tzinfo=UTC)
+    t1 = datetime(2020, 1, 2, tzinfo=UTC)
+    t2 = datetime(2020, 1, 3, tzinfo=UTC)
+    t3 = datetime(2020, 1, 4, tzinfo=UTC)
+    u1 = User(name="Alice", id="user-1")
+    directory.group_ids["msync-alpha-beta"] = "group-1"
+    directory.group_members["group-1"] = [u1]
+
+    # a copy in system_alpha of an event owned by system_beta
+    e1 = CalendarEvent(
+        source=EventSource(
+            system=system_beta.get_groupware_system_name(),
+            original_id="event-1",
+        ),
+        interval=DatetimeInterval(start=t1, end=t2),
+        free_busy_status=FreeBusyStatus.BUSY,
+    )
+    # an event owned by system_alpha itself
+    e2 = e1.model_copy(
+        update={
+            "source": EventSource(
+                system=system_alpha.get_groupware_system_name(),
+                original_id="event-2",
+            )
+        }
+    )
+
+    await core.full_sync(
+        source=system_alpha.get_groupware_system_name(),
+        user=u1,
+        events=[e1, e2],
+        window_start=t0,
+        window_end=t3,
+    )
+
+    assert system_beta.created_events[u1] == [e2]
+    assert u1 not in system_beta.updated_events
+    assert u1 not in system_beta.deleted_events

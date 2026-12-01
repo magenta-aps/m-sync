@@ -84,6 +84,26 @@ def test_event_get_source():
     assert source.original_id == "abc123"
 
 
+def test_event_empty_subject_is_none():
+    event = CalendarEvent(
+        source=None,
+        interval=FullDayInterval(start=date(2020, 1, 1), end=date(2020, 1, 2)),
+        subject="",
+        free_busy_status=FreeBusyStatus.BUSY,
+    )
+    assert event.subject is None
+
+
+def test_event_long_subject_is_cut():
+    event = CalendarEvent(
+        source=None,
+        interval=FullDayInterval(start=date(2020, 1, 1), end=date(2020, 1, 2)),
+        subject="x" * 300,
+        free_busy_status=FreeBusyStatus.BUSY,
+    )
+    assert event.subject == "x" * 255
+
+
 def test_event_get_source_fails_on_none():
     event = CalendarEvent(
         source=None,

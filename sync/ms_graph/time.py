@@ -65,7 +65,7 @@ def datetime_to_graph_datetime_timezone(dt: datetime) -> DateTimeTimeZone:
     assert dt.tzinfo is not None
 
     return DateTimeTimeZone(
-        date_time=dt.replace(tzinfo=None).isoformat(),
+        date_time=dt.astimezone(UTC).replace(tzinfo=None).isoformat(),
         time_zone="UTC",
     )
 

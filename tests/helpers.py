@@ -44,18 +44,15 @@ class DummyDirectoryService:
     async def run(self) -> None:
         logger.info("dummy directory service has nothing to run")
 
-    async def list_groups(self) -> AsyncIterator[Group]:
-        for k, v in self.group_ids.items():
-            yield Group(name=k, id=v)
+    async def list_groups(self) -> list[Group]:
+        return [Group(name=k, id=v) for k, v in self.group_ids.items()]
 
     async def list_group_members(
         self,
         group: Group,
-    ) -> AsyncIterator[User]:
+    ) -> list[User]:
         assert group.id is not None
-        members = self.group_members[group.id]
-        for member in members:
-            yield member
+        return self.group_members[group.id]
 
 
 @dataclass(frozen=True)

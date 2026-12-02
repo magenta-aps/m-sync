@@ -47,7 +47,7 @@ async def test_list_group_members_resolves_name_to_id(
     # we search using the group name, but internally, the group name has to
     # be mapped to the group id, in this case "g1"
     group = Group(name="msync-foo", id=None)
-    users = [user async for user in directory.list_group_members(group)]
+    users = await directory.list_group_members(group)
 
     assert u1 in users
     assert u2 in users
@@ -72,12 +72,12 @@ async def test_list_group_members_is_case_insensitive(
 
     # lookup using a lowercase key, into g1, which has a mIxEd CaSe name
     group1 = Group(name="msync-foo", id=None)
-    got_u1 = one([user async for user in directory.list_group_members(group1)])
+    got_u1 = one(await directory.list_group_members(group1))
     assert got_u1 == u1
 
     # lookup using a mIxEd CaSe key, into g2, which has a lowercase name
     group2 = Group(name="mSyNc-BaR", id=None)
-    got_u2 = one([user async for user in directory.list_group_members(group2)])
+    got_u2 = one(await directory.list_group_members(group2))
     assert got_u2 == u2
 
 
@@ -89,5 +89,4 @@ async def test_list_group_members_unknown_group_raises(
 
     group = Group(name="msync-unknown", id=None)
     with pytest.raises(GroupNotFoundError):
-        async for _ in directory.list_group_members(group):
-            pass
+        _ = await directory.list_group_members(group)

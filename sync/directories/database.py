@@ -4,7 +4,7 @@
 
 import uuid
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from textwrap import dedent
 from typing import Final, final
 
@@ -121,6 +121,16 @@ class RefreshLock:
 
     lock_id: uuid.UUID
     released: bool
+
+
+async def get_refresh_due_at(db: async_sessionmaker[AsyncSession]) -> datetime | None:
+    """Read when the next refresh is due, or `None` if the table has not been
+    set up yet.
+
+    Workers that do not acquire the job use this to detect when another worker
+    has scheduled a refresh."""
+    async with db() as session:
+        return await session.scalar(select(refresh_lock_table.c.due_at))
 
 
 async def acquire_refresh_job(

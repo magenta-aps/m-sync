@@ -49,7 +49,7 @@ class Core:
             name: set() for name in self._connectors
         }
 
-        async for group in self.get_directory_service().list_groups():
+        for group in await self.get_directory_service().list_groups():
             pair = group.system_names()
             if pair is None:
                 logger.info(
@@ -70,7 +70,7 @@ class Core:
 
             source_users[source] |= {
                 member
-                async for member in self.get_directory_service().list_group_members(
+                for member in await self.get_directory_service().list_group_members(
                     group
                 )
             }
@@ -120,7 +120,7 @@ class Core:
         #   source. This will arbitrarily pick the first one in that case.
 
         # find the first matching mirror system
-        async for group in self.get_directory_service().list_groups():
+        for group in await self.get_directory_service().list_groups():
             if (pair := group.system_names()) is None:
                 continue
             if pair[0] != source:

@@ -3,7 +3,7 @@
 
 
 import asyncio
-from asyncio import CancelledError, Event, Semaphore, TaskGroup
+from asyncio import TaskGroup
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Final
@@ -24,10 +24,10 @@ from ...model import (
 from ...ms_graph import DeltaLink, MsGraph
 from .database import (
     UserLock,
-    abort_user_job,
     acquire_user_job,
     commit_user_job,
     create_schema_if_not_exists,
+    release_user_job,
     update_user_status,
 )
 
@@ -67,63 +67,42 @@ class MicrosoftCloudGroupware:
         async with self._database() as session:
             await create_schema_if_not_exists(session)
 
-    async def run(self, stop: Event | None = None) -> None:
+    async def run(self) -> None:
+        """Runs the connector's scheduling loop indefinitely.
+
+        If you need cancellation, wrap this call in a task."""
         logger.info("started connector")
-        semaphore = Semaphore(_MAX_ACTIVE_JOBS)
         async with TaskGroup() as tg:
-            while stop is None or not stop.is_set():
-                # checking if the semaphore is locked lets us re-check the stop
-                # signal instead of hanging indefinitely. Checking before
-                # acquiring is fine, because this async task cannot be suspended
-                # between this call to .locked() and the subsequent call to .acquire()
-                if semaphore.locked():
-                    logger.debug("max number of jobs reached")
-                    await asyncio.sleep(_SCHEDULER_POLL_PERIOD.total_seconds())
-                    continue
-                _ = await semaphore.acquire()
-                # the job acquires its own lock, so a job cancelled before it
-                # starts cannot strand one. See `_sync_job`.
-                _ = tg.create_task(self._sync_job(semaphore))
-        logger.info("stop signal received")
+            for idx in range(_MAX_ACTIVE_JOBS):
+                _ = tg.create_task(self._worker(idx))
 
-    async def _sync_job(self, semaphore: Semaphore) -> None:
-        """Acquire and run one user's job, releasing its lock on every outcome.
+    async def _worker(self, idx: int) -> None:
+        logger.debug("started worker", idx=idx)
+        while True:
+            if not await self._sync_job():
+                # if there were no jobs to run, we sleep a little, so we don't
+                # spam the database on an empty queue
+                await asyncio.sleep(_SCHEDULER_POLL_PERIOD.total_seconds())
 
-        The lock is acquired here rather than in `run`, so that it is only ever
-        held by a task that has already started. A task cancelled before its
-        first step never runs its body, so a lock acquired in `run` and handed
-        to such a task would be stranded until it expires.
-        """
+    async def _sync_job(self) -> bool:
+        """Acquire and run one user's job, returning a boolean for whether a job was needed at all."""
+
+        lock = await acquire_user_job(self._database, timeout=timedelta(hours=1))
+        if lock is None:
+            return False
 
         try:
-            async with self._database() as session:
-                lock = await acquire_user_job(session, timeout=timedelta(hours=1))
-                await session.commit()
-            if lock is None:
-                # nothing to sync right now, so let the scheduler come back later
-                await asyncio.sleep(_SCHEDULER_POLL_PERIOD.total_seconds())
-                return
-            try:
-                if _full_sync_due(lock, self._settings):
-                    await self._full_sync(lock)
-                else:
-                    await self._delta_sync(lock)
-            except CancelledError:
-                # re-raise CancelledError to implement clean shutdowns
-                async with self._database() as session:
-                    await abort_user_job(session, lock)
-                    await session.commit()
-                raise
-            except Exception:
-                logger.exception(
-                    "sync job failed, aborting it",
-                    user_id=lock.user.id,
-                )
-                async with self._database() as session:
-                    await abort_user_job(session, lock)
-                    await session.commit()
+            if _full_sync_due(lock, self._settings):
+                await self._full_sync(lock)
+            else:
+                await self._delta_sync(lock)
+        except Exception:
+            logger.exception("sync job failed", user_id=lock.user.id)
         finally:
-            semaphore.release()
+            await release_user_job(self._database, lock)
+
+        # this means we _did_ run the job, regardless of whether it succeeded
+        return True
 
     def get_groupware_system_name(self) -> GroupwareSystemName:
         return GroupwareSystemName("microsoft_cloud")
@@ -194,15 +173,13 @@ class MicrosoftCloudGroupware:
             window_end,
         )
 
-        async with self._database() as session:
-            await commit_user_job(
-                session,
-                lock,
-                new_delta_link=delta_link,
-                polling_period=self._settings.full_sync_period,
-                full_sync=True,
-            )
-            await session.commit()
+        await commit_user_job(
+            self._database,
+            lock,
+            new_delta_link=delta_link,
+            polling_period=self._settings.full_sync_period,
+            full_sync=True,
+        )
 
     async def _delta_sync(self, lock: UserLock):
         logger.debug(
@@ -211,9 +188,7 @@ class MicrosoftCloudGroupware:
             lock_id=lock.lock_id,
         )
         # TODO: actual implementation here
-        async with self._database() as session:
-            await abort_user_job(session, lock)
-            await session.commit()
+        await release_user_job(self._database, lock)
 
 
 def _full_sync_due(lock: UserLock, settings: MicrosoftCloudSettings) -> bool:

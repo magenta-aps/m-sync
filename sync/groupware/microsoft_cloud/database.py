@@ -25,7 +25,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.postgresql import ENUM, UUID, insert
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.schema import CreateSchema
 from sqlalchemy.sql.functions import now
 
@@ -211,7 +211,7 @@ async def update_user_status(session: AsyncSession, active_users: set[User]) -> 
     )
 
 
-@dataclass(frozen=True)
+@dataclass
 class UserLock:
     """A handle to an active user synchronization job."""
 
@@ -220,10 +220,11 @@ class UserLock:
     delta_link: DeltaLink | None
     last_full_sync: datetime
     last_delta_sync: datetime
+    released: bool
 
 
 async def acquire_user_job(
-    session: AsyncSession, timeout: timedelta | None = None
+    db: async_sessionmaker[AsyncSession], timeout: timedelta | None = None
 ) -> UserLock | None:
     """Acquire a lock on a user that needs to be synced, returning its ID.
 
@@ -254,53 +255,56 @@ async def acquire_user_job(
 
     lock_timeout = (timeout if timeout else timedelta(days=1)).total_seconds()
 
-    res = await session.execute(
-        update(users_table)
-        .where(users_table.c.id == next_job_subquery)
-        .values(
-            updated_at=now(),
-            sync_due_at=now() + backoff,
-            locked_by=lock_id,
-            lock_expires_at=now() + _make_interval(secs=lock_timeout),
-            retry_count=users_table.c.retry_count + 1,
+    async with db() as session:
+        res = await session.execute(
+            update(users_table)
+            .where(users_table.c.id == next_job_subquery)
+            .values(
+                updated_at=now(),
+                sync_due_at=now() + backoff,
+                locked_by=lock_id,
+                lock_expires_at=now() + _make_interval(secs=lock_timeout),
+                retry_count=users_table.c.retry_count + 1,
+            )
+            .returning(
+                users_table.c.id,
+                users_table.c.email,
+                users_table.c.name,
+                users_table.c.delta_link,
+                users_table.c.locked_by,
+                users_table.c.last_delta_sync_at,
+                users_table.c.last_full_sync_at,
+            )
         )
-        .returning(
-            users_table.c.id,
-            users_table.c.email,
-            users_table.c.name,
-            users_table.c.delta_link,
-            users_table.c.locked_by,
-            users_table.c.last_delta_sync_at,
-            users_table.c.last_full_sync_at,
+
+        maybe_row = res.first()
+        if maybe_row is None:
+            logger.debug("no job to acquire")
+            return None
+        (
+            id,
+            email,
+            name,
+            delta_link,
+            locked_by,
+            last_delta_sync_at,
+            last_full_sync_at,
+        ) = maybe_row
+        assert locked_by == lock_id, "sanity check"
+        lock = UserLock(
+            user=User(id=id, mail=email, name=name),
+            lock_id=lock_id,
+            delta_link=DeltaLink(delta_link) if delta_link else None,
+            last_delta_sync=last_delta_sync_at,
+            last_full_sync=last_full_sync_at,
+            released=False,
         )
-    )
-
-    maybe_row = res.first()
-    if maybe_row is None:
-        logger.debug("no job to acquire")
-        return None
-    (
-        id,
-        email,
-        name,
-        delta_link,
-        locked_by,
-        last_delta_sync_at,
-        last_full_sync_at,
-    ) = maybe_row
-    assert locked_by == lock_id, "sanity check"
-
-    return UserLock(
-        user=User(id=id, mail=email, name=name),
-        lock_id=lock_id,
-        delta_link=DeltaLink(delta_link) if delta_link else None,
-        last_delta_sync=last_delta_sync_at,
-        last_full_sync=last_full_sync_at,
-    )
+        await session.commit()
+    return lock
 
 
 async def commit_user_job(
-    session: AsyncSession,
+    db: async_sessionmaker[AsyncSession],
     lock: UserLock,
     new_delta_link: DeltaLink,
     polling_period: timedelta,
@@ -316,43 +320,59 @@ async def commit_user_job(
     should be updated.
     """
 
-    _ = await session.execute(
-        update(users_table)
-        .values(
-            updated_at=now(),
-            sync_due_at=now() + _make_interval(secs=polling_period.total_seconds()),
-            locked_by=None,
-            retry_count=0,
-            delta_link=str(new_delta_link),
-            **{
-                "last_full_sync_at" if full_sync else "last_delta_sync_at": now(),
-            },
+    async with db() as session:
+        _ = await session.execute(
+            update(users_table)
+            .values(
+                updated_at=now(),
+                sync_due_at=now() + _make_interval(secs=polling_period.total_seconds()),
+                locked_by=None,
+                retry_count=0,
+                delta_link=str(new_delta_link),
+                **{
+                    "last_full_sync_at" if full_sync else "last_delta_sync_at": now(),
+                },
+            )
+            .where(
+                users_table.c.id == lock.user.id,
+                users_table.c.locked_by == lock.lock_id,
+            )
         )
-        .where(
-            users_table.c.id == lock.user.id, users_table.c.locked_by == lock.lock_id
-        )
-    )
+        await session.commit()
+    lock.released = True
 
 
-async def abort_user_job(
-    session: AsyncSession,
+async def release_user_job(
+    db: async_sessionmaker[AsyncSession],
     lock: UserLock,
     *,
     invalidate_delta_link: bool = False,
 ) -> None:
-    """Release the lock, without committing anything."""
+    """Release the lock, without committing anything.
 
-    _ = await session.execute(
-        update(users_table)
-        .values(
-            updated_at=now(),
-            locked_by=None,
-            **({"delta_link": None} if invalidate_delta_link else {}),
+    It is safe to release a committed job, or releasing the same job twice. If
+    the row is no longer locked, releasing the job does nothing.
+    """
+
+    if lock.released:
+        logger.debug("releasing a released job does nothing")
+        return
+
+    async with db() as session:
+        _ = await session.execute(
+            update(users_table)
+            .values(
+                updated_at=now(),
+                locked_by=None,
+                **({"delta_link": None} if invalidate_delta_link else {}),
+            )
+            .where(
+                users_table.c.id == lock.user.id,
+                users_table.c.locked_by == lock.lock_id,
+            )
         )
-        .where(
-            users_table.c.id == lock.user.id, users_table.c.locked_by == lock.lock_id
-        )
-    )
+        await session.commit()
+    lock.released = True
 
 
 def _make_backoff(

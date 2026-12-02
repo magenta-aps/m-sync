@@ -5,11 +5,11 @@ import re
 from abc import ABC, abstractmethod
 from datetime import UTC, date, datetime, time
 from enum import StrEnum
-from typing import TYPE_CHECKING, ClassVar, NewType, Self, TypedDict
+from typing import TYPE_CHECKING, ClassVar, Final, NewType, Self, TypedDict
 
 import starlette.requests
 from pydantic import BaseModel, ConfigDict, Field
-from pydantic.functional_validators import model_validator
+from pydantic.functional_validators import field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncEngine
 from typing_extensions import override
 
@@ -118,6 +118,11 @@ class FreeBusyStatus(StrEnum):
     TENTATIVE = "tentative"
 
 
+# Microsoft cuts a longer subject down to this, so every system keeps no more
+# than that, or a copy would never equal its source
+_MAX_SUBJECT_LENGTH: Final = 255
+
+
 class CalendarEvent(BaseModel):
     """A full calendar event."""
 
@@ -129,6 +134,13 @@ class CalendarEvent(BaseModel):
     interval: Interval
     subject: str | None = None
     free_busy_status: FreeBusyStatus
+
+    @field_validator("subject")
+    @classmethod
+    def _normalize_subject(cls, subject: str | None) -> str | None:
+        # systems differ in whether an event with no subject has an empty one,
+        # so an empty subject becomes None when an event is made
+        return subject[:_MAX_SUBJECT_LENGTH] if subject else None
 
     def get_source(self) -> EventSource:
         """Returns the event's `.source` field, raising `AttributeError` if it is `None`."""

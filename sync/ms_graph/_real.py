@@ -5,8 +5,7 @@
 
 from collections.abc import AsyncIterator, Sequence
 from datetime import datetime
-from typing import Protocol, Self, cast, override
-from uuid import UUID
+from typing import Protocol, Self, override
 
 import structlog
 from azure.identity.aio import ClientSecretCredential
@@ -20,11 +19,11 @@ from msgraph.generated.models.event import (  # pyright: ignore[reportMissingTyp
 from msgraph.generated.models.free_busy_status import (  # pyright: ignore[reportMissingTypeStubs]
     FreeBusyStatus as _GraphFreeBusyStatus,
 )
-from msgraph.generated.models.open_type_extension import (  # pyright: ignore[reportMissingTypeStubs]
-    OpenTypeExtension,
-)
 from msgraph.generated.models.sensitivity import (  # pyright: ignore[reportMissingTypeStubs]
     Sensitivity as _GraphSensitivity,
+)
+from msgraph.generated.models.single_value_legacy_extended_property import (  # pyright: ignore[reportMissingTypeStubs]
+    SingleValueLegacyExtendedProperty,
 )
 from msgraph.generated.users.item.calendar_view.delta.delta_request_builder import (  # pyright: ignore[reportMissingTypeStubs]
     DeltaRequestBuilder as _CalendarDeltaRequestBuilder,
@@ -45,13 +44,17 @@ from ..model import (
     FreeBusyStatus,
     Group,
     GroupwareSystemName,
-    Json,
     User,
 )
 from ._base import DeltaLink, MsGraph
 
-_EXTENSION_NAME = "dk.magenta.msync"
-"""Some graph APIs require this, as a unique identifier for our service."""
+_PROPERTY_SET = "{0d426e9f-98c4-428e-a9da-c2de0ec9aeba}"
+"""Names our own set of extended properties. It must not change, or the copies
+already made could no longer be found."""
+
+_SOURCE_PROPERTY_ID = f"String {_PROPERTY_SET} Name msyncSource"
+"""A named extended property that holds the source of a borrowed event, as
+written by `_format_source`."""
 
 
 logger = structlog.stdlib.get_logger()
@@ -191,9 +194,11 @@ class RealMsGraph(MsGraph):
             query_parameters=_CalendarDeltaRequestBuilder.DeltaRequestBuilderGetQueryParameters(
                 start_date_time=window_start.isoformat(),
                 end_date_time=window_end.isoformat(),
-                # XXX: the extensions expand requires a filter specifying which
-                #   extension to expand, otherwise Graph rejects the query.
-                expand=[f"extensions($filter=id eq '{_EXTENSION_NAME}')"],
+                # XXX: Graph rejects expanding extended properties without a
+                #   filter specifying which property to expand.
+                expand=[
+                    f"singleValueExtendedProperties($filter=id eq '{_SOURCE_PROPERTY_ID}')"
+                ],
             )
         )
 
@@ -211,7 +216,7 @@ class RealMsGraph(MsGraph):
                 continue
             interval = graph_interval_to_interval(graph_interval)
 
-            # an event with no source extension is owned by Microsoft itself, so
+            # an event with no source property is owned by Microsoft itself, so
             # the ID Microsoft assigned to the event serves as the original ID
             # for other systems
             source = _extract_event_source(event) or EventSource(
@@ -254,7 +259,7 @@ class RealMsGraph(MsGraph):
         """Creates an event on the user's calendar.
 
         If the event's `source` field is set, it will be added to the Microsoft
-        calendar as extension data. This lets you distinguish between an event
+        calendar in an extended property. This lets you distinguish between an event
         owned by Microsoft and one that is borrowed."""
 
         interval = interval_to_graph_interval(event.interval)
@@ -264,18 +269,10 @@ class RealMsGraph(MsGraph):
             show_as=_msync_free_busy_to_graph_free_busy(event.free_busy_status),
             start=interval.start,
             end=interval.end,
-            extensions=[
-                OpenTypeExtension(
-                    extension_name=_EXTENSION_NAME,
-                    # XXX: there are undocumented restrictions on what data types
-                    #   are allowed here, make sure you test before changing.
-                    #   - Nested dictionaries are not allowed.
-                    #   - Keys must only contain alphanumeric characters and underscores.
-                    additional_data={
-                        "source__system": str(event.source.system),
-                        "source__original_id": event.source.original_id,
-                    },
-                )
+            single_value_extended_properties=[
+                SingleValueLegacyExtendedProperty(
+                    id=_SOURCE_PROPERTY_ID, value=_format_source(event.source)
+                ),
             ]
             if event.source is not None
             else None,
@@ -301,6 +298,12 @@ class RealMsGraph(MsGraph):
             .events.by_event_id(event_id)
             .delete()
         )
+
+
+def _format_source(source: EventSource) -> str:
+    # a system name is only letters, digits and underscores, as in the names of
+    # the sync groups, so the two parts can always be told apart
+    return f"{source.system}:{source.original_id}"
 
 
 def _msync_free_busy_to_graph_free_busy(status: FreeBusyStatus) -> _GraphFreeBusyStatus:
@@ -344,30 +347,17 @@ def _extract_event_interval(event: _GraphEvent) -> GraphInterval | None:
 
 
 def _extract_event_source(event: _GraphEvent) -> EventSource | None:
-    """Extracts the metadata for the original source of an event, if the event
-    has one."""
+    """The original source of an event, if the event has one."""
 
-    if (extensions := event.extensions) is None:
-        return None
-
-    extension = next(
-        (ext for ext in extensions if isinstance(ext, OpenTypeExtension)),
+    value = next(
+        (
+            prop.value
+            for prop in event.single_value_extended_properties or []
+            if prop.id == _SOURCE_PROPERTY_ID
+        ),
         None,
     )
-    if extension is None:
+    if value is None:
         return None
-
-    if extension.extension_name != _EXTENSION_NAME:
-        logger.debug(
-            "ignoring non-matching extension name",
-            extension_name=extension.extension_name,
-        )
-        return None
-
-    extension_data = cast(dict[str, Json], extension.additional_data)
-    system = extension_data["source__system"]
-    assert isinstance(system, str)
-    original_id = extension_data["source__original_id"]
-    # the SDK deserializes UUID-shaped strings into UUID objects
-    assert isinstance(original_id, (str, UUID))
-    return EventSource(system=GroupwareSystemName(system), original_id=str(original_id))
+    system, original_id = value.split(":", 1)
+    return EventSource(system=GroupwareSystemName(system), original_id=original_id)

@@ -7,7 +7,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from typing import Annotated, ClassVar, Self, TypedDict, final, override
 
-import httpx
+import httpx2
 import structlog
 from pydantic import BaseModel, BeforeValidator, ConfigDict, SecretStr, ValidationError
 
@@ -53,10 +53,10 @@ class _OcsBody[DataType](BaseModel):
 
 
 class OcsClient:
-    _http_client: httpx.AsyncClient
+    _http_client: httpx2.AsyncClient
 
     def __init__(
-        self, url: str, auth: httpx.Auth, *, keep_cookies: bool = True
+        self, url: str, auth: httpx2.Auth, *, keep_cookies: bool = True
     ) -> None:
         self._http_client = make_http_client(url, auth, keep_cookies)
 
@@ -301,7 +301,7 @@ class RealNextcloudAccounts(NextcloudAccounts):
         address."""
         path = f"/ocs/v2.php/cloud/users/{quote_path_segment(user_id)}"
         form = {"key": "email", "value": email}
-        user_auth = httpx.BasicAuth(user_id, password.get_secret_value())
+        user_auth = httpx2.BasicAuth(user_id, password.get_secret_value())
         # A client of its own without cookies: the user's session must not leak.
         async with OcsClient(
             self._url, user_auth, keep_cookies=False

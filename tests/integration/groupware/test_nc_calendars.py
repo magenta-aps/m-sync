@@ -6,7 +6,7 @@ import re
 from datetime import UTC, datetime
 from uuid import uuid4
 
-import httpx
+import httpx2
 import pytest
 from pydantic import SecretStr, TypeAdapter
 
@@ -99,8 +99,8 @@ async def test_a_ghost_calendar_leaves_the_ghost_no_login_token(
 
     # Nextcloud lists a user's tokens only on its security page and only to the
     # user's own session. The first visit logs in and the second one looks.
-    ghost_auth = httpx.BasicAuth(ghost, ghost_password.get_secret_value())
-    async with httpx.AsyncClient(
+    ghost_auth = httpx2.BasicAuth(ghost, ghost_password.get_secret_value())
+    async with httpx2.AsyncClient(
         base_url=nextcloud_settings.url, auth=ghost_auth
     ) as browser:
         _ = await browser.get("/index.php/settings/user/security")
@@ -267,7 +267,7 @@ async def test_a_delete_in_a_read_only_share_is_an_error(
         f"principal:principals/users/{nextcloud_settings.service_user}"
         "</dav:href></owncloud:set></owncloud:share>"
     )
-    ghost_auth = httpx.BasicAuth(ghost, ghost_password.get_secret_value())
+    ghost_auth = httpx2.BasicAuth(ghost, ghost_password.get_secret_value())
     async with DavClient(nextcloud_settings.url, ghost_auth) as ghost_dav_client:
         response = await ghost_dav_client.request(
             "POST",

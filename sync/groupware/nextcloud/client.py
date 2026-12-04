@@ -7,7 +7,7 @@ failure, including network errors, is raised as NextcloudError."""
 from abc import ABC, abstractmethod
 from typing import Self, final, override
 
-import httpx
+import httpx2
 
 from ...config import NextcloudSettings
 from .calendars import NextcloudCalendars, RealNextcloudCalendars
@@ -42,10 +42,10 @@ class RealNextcloudClient(NextcloudClient):
         cookies never carry over. Both keep their session, since a password
         login on every request is several times slower. Each such login also
         leaves a temporary login token that expires after a day unused."""
-        manager_auth = httpx.BasicAuth(
+        manager_auth = httpx2.BasicAuth(
             settings.manager_user, settings.manager_password.get_secret_value()
         )
-        service_auth = httpx.BasicAuth(
+        service_auth = httpx2.BasicAuth(
             settings.service_user, settings.service_password.get_secret_value()
         )
         self._ocs_client = OcsClient(settings.url, manager_auth)

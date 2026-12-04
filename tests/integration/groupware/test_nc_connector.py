@@ -10,7 +10,7 @@ from contextlib import suppress
 from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
 
-import httpx
+import httpx2
 import pytest
 from more_itertools import one
 from pydantic import SecretStr
@@ -131,7 +131,7 @@ async def _share_read_only_as_ghost(
         f"principal:principals/users/{settings.service_user}"
         "</dav:href></owncloud:set></owncloud:share>"
     )
-    ghost_auth = httpx.BasicAuth(ghost_id, ghost_password.get_secret_value())
+    ghost_auth = httpx2.BasicAuth(ghost_id, ghost_password.get_secret_value())
     async with DavClient(settings.url, ghost_auth) as ghost_dav_client:
         response = await ghost_dav_client.request(
             "POST",

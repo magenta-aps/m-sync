@@ -7,12 +7,12 @@ from collections.abc import Mapping
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from urllib.parse import quote
 
-import httpx
+import httpx2
 
 _REQUEST_TIMEOUT_SECONDS = 30
 
 # Apache closes idle connections after 5 s. Reusing one it closed fails.
-_KEEPALIVE_LIMITS = httpx.Limits(keepalive_expiry=4.0)
+_KEEPALIVE_LIMITS = httpx2.Limits(keepalive_expiry=4.0)
 
 
 class NextcloudError(Exception):
@@ -45,14 +45,14 @@ class UserExistsError(NextcloudError):
 
 def make_http_client(
     url: str,
-    auth: httpx.Auth,
+    auth: httpx2.Auth,
     keep_cookies: bool = True,
-) -> httpx.AsyncClient:
+) -> httpx2.AsyncClient:
     # A cookie jar that refuses all, so Nextcloud keeps no session for the login.
     cookies = (
         None if keep_cookies else CookieJar(DefaultCookiePolicy(allowed_domains=[]))
     )
-    return httpx.AsyncClient(
+    return httpx2.AsyncClient(
         base_url=url.rstrip("/"),
         auth=auth,
         timeout=_REQUEST_TIMEOUT_SECONDS,
@@ -65,7 +65,7 @@ def make_http_client(
 
 
 async def send_request(
-    http_client: httpx.AsyncClient,
+    http_client: httpx2.AsyncClient,
     method: str,
     path: str,
     *,
@@ -73,12 +73,12 @@ async def send_request(
     params: Mapping[str, str | int] | None = None,
     content: str | bytes | None = None,
     data: Mapping[str, str] | None = None,
-) -> httpx.Response:
+) -> httpx2.Response:
     try:
         return await http_client.request(
             method, path, headers=headers, params=params, content=content, data=data
         )
-    except httpx.HTTPError as error:
+    except httpx2.HTTPError as error:
         # From None: the frames below hold passwords as locals.
         raise NextcloudError(f"{method} {path}: {type(error).__name__}") from None
 

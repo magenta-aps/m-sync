@@ -150,6 +150,10 @@ def _compute_diff(
     }
 
     for source_event in source:
+        # the source may hold copies of events from other systems, like after
+        # the sync direction was flipped. Those are not its own to sync
+        if source_event.get_source().system != source_system:
+            continue
         try:
             # by removing each event source and mirror have in common, we
             # retain only the events that are in mirror, but not in source

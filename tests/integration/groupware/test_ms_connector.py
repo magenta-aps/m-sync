@@ -3,7 +3,9 @@
 
 
 import asyncio
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import insert, select
@@ -27,7 +29,7 @@ from sync.model import (
     GroupwareSystemName,
     User,
 )
-from sync.ms_graph import MsGraph
+from sync.ms_graph import DeltaLink, MsGraph
 from sync.protocols import GroupwareConnector
 from tests.helpers import DummyDirectoryService, DummyGroupware, DummyMsGraph
 
@@ -39,6 +41,71 @@ async def database(
     async with empty_db() as session:
         await create_schema_if_not_exists(session)
     return empty_db
+
+
+_DUMMY = GroupwareSystemName("dummy")
+_T0 = datetime(2020, 1, 1, tzinfo=UTC)
+_WINDOW_END = _T0 + timedelta(days=1)
+
+
+@pytest.fixture
+async def user(ms_graph: MsGraph, ms_user: User) -> AsyncIterator[User]:
+    """The test user on the real Microsoft calendar, with the events a test
+    leaves in the window deleted after it."""
+
+    yield ms_user
+    for event_id in await _listed_ids(ms_graph, ms_user):
+        await ms_graph.delete_event(ms_user.id, event_id)
+
+
+@pytest.fixture
+def mirror(
+    ms_graph: MsGraph,
+    database: async_sessionmaker[AsyncSession],
+    settings: Settings,
+) -> MicrosoftCloudGroupware:
+    return MicrosoftCloudGroupware(
+        ms_graph, database, settings, Core(DummyDirectoryService())
+    )
+
+
+def _event(
+    start: datetime,
+    *,
+    subject: str | None = None,
+    original_id: str = "event-1",
+    system: GroupwareSystemName = _DUMMY,
+) -> CalendarEvent:
+    return CalendarEvent(
+        source=EventSource(system=system, original_id=original_id),
+        interval=DatetimeInterval(start=start, end=start + timedelta(hours=1)),
+        subject=subject,
+        free_busy_status=FreeBusyStatus.BUSY,
+    )
+
+
+async def _list(ms_graph: MsGraph, user: User) -> list[tuple[str, CalendarEvent]]:
+    events: list[tuple[str, CalendarEvent]] = []
+    async for event in ms_graph.list_calendar_events(user.id, _T0, _WINDOW_END):
+        if isinstance(event, DeltaLink):
+            break
+        events.append(event)
+    return events
+
+
+async def _listed_ids(ms_graph: MsGraph, user: User) -> list[str]:
+    return [event_id for event_id, _ in await _list(ms_graph, user)]
+
+
+async def _listed(ms_graph: MsGraph, user: User) -> list[CalendarEvent]:
+    """The events in the window, in a fixed order, since Microsoft lists them
+    in no particular one."""
+
+    return _sorted([event for _, event in await _list(ms_graph, user)])
+
+
+def _sorted(events: list[CalendarEvent]) -> list[CalendarEvent]:
+    return sorted(events, key=lambda event: event.model_dump_json())
 
 
 async def test_database_schema_creation(
@@ -160,3 +227,107 @@ async def test_full_sync_scheduled(
         _ = run_task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await run_task
+
+
+async def test_delete_events_deletes_every_copy(
+    mirror: MicrosoftCloudGroupware, ms_graph: MsGraph, user: User
+) -> None:
+    """Tests that a delete removes every copy of the source event, and leaves
+    alone other events, also a copy from another system with the same original
+    ID. A source with no copy is no error."""
+
+    doomed = _event(_T0)
+    kept = _event(_T0, original_id="kept")
+    other_system = _event(_T0, system=GroupwareSystemName("other"))
+    await mirror.create_events(user, [doomed, doomed, kept, other_system])
+
+    missing = EventSource(system=_DUMMY, original_id="missing")
+    await mirror.delete_events(user, [doomed.get_source(), missing])
+
+    assert await _listed(ms_graph, user) == _sorted([kept, other_system])
+
+
+async def test_update_events_overwrites_every_copy(
+    mirror: MicrosoftCloudGroupware, ms_graph: MsGraph, user: User
+) -> None:
+    """Tests that an update overwrites every copy of an event and leaves alone
+    a copy from another system with the same original ID. An update for an
+    event with no copy is skipped."""
+
+    event = _event(_T0, subject="old")
+    other_system = _event(_T0, system=GroupwareSystemName("other"))
+    await mirror.create_events(user, [event, event, other_system])
+
+    updated = _event(_T0 + timedelta(hours=2), subject="new")
+    missing = _event(_T0, original_id="missing")
+    await mirror.update_events(user, [updated, missing])
+
+    assert await _listed(ms_graph, user) == _sorted([updated, updated, other_system])
+
+
+async def test_full_sync_to_microsoft_mirror(
+    ms_graph: MsGraph,
+    user: User,
+    database: async_sessionmaker[AsyncSession],
+    settings: Settings,
+) -> None:
+    """Tests full syncs through `Core` with Microsoft as the mirror. The first
+    creates the events, the next updates the changed one and deletes the one
+    that is gone, while an event Microsoft owns is left alone."""
+
+    directory = DummyDirectoryService()
+    directory.group_ids["msync-dummy-microsoft_cloud"] = "group-1"
+    directory.group_members["group-1"] = [user]
+    core = Core(directory, DummyGroupware(_DUMMY))
+    core.add_groupware(MicrosoftCloudGroupware(ms_graph, database, settings, core))
+
+    # Microsoft lists an event it owns with its own ID as the source
+    owned_id = await ms_graph.create_event(
+        user.id, _event(_T0).model_copy(update={"source": None})
+    )
+    owned = _event(_T0, original_id=owned_id, system=MICROSOFT_CLOUD)
+
+    changed = _event(_T0, subject="old", original_id="changed")
+    gone = _event(_T0, original_id="gone")
+    await core.full_sync(_DUMMY, user, [changed, gone], _T0, _WINDOW_END)
+    assert await _listed(ms_graph, user) == _sorted([owned, changed, gone])
+
+    changed = changed.model_copy(update={"subject": "new"})
+    await core.full_sync(_DUMMY, user, [changed], _T0, _WINDOW_END)
+    assert await _listed(ms_graph, user) == _sorted([owned, changed])
+
+
+async def test_mirror_round_trip(
+    ms_graph: MsGraph,
+    ms_user: User,
+    database: async_sessionmaker[AsyncSession],
+    settings: Settings,
+) -> None:
+    """Tests create, get, update and delete of a borrowed event on the real
+    Microsoft calendar, the way `Core` calls them during a full sync."""
+
+    groupware = MicrosoftCloudGroupware(
+        ms_graph, database, settings, Core(DummyDirectoryService())
+    )
+    t0 = datetime(2020, 1, 1, tzinfo=UTC)
+    window_end = t0 + timedelta(days=1)
+    event = _event(t0, subject="old", original_id=str(uuid4()))
+
+    async def list_copies() -> list[CalendarEvent]:
+        return [
+            listed
+            async for listed in groupware.get_events(ms_user, t0, window_end)
+            if listed.source == event.source
+        ]
+
+    await groupware.create_events(ms_user, [event])
+    try:
+        assert await list_copies() == [event]
+
+        updated = event.model_copy(update={"subject": "new"})
+        await groupware.update_events(ms_user, [updated])
+        assert await list_copies() == [updated]
+    finally:
+        await groupware.delete_events(ms_user, [event.get_source()])
+
+    assert await list_copies() == []

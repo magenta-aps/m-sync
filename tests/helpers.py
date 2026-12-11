@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import override
+from uuid import uuid4
 
 import structlog
 from asgi_lifespan import LifespanManager
@@ -14,6 +15,7 @@ from starlette.applications import Starlette
 from starlette.routing import Mount
 
 from sync.model import (
+    MICROSOFT_CLOUD,
     CalendarEvent,
     EventSource,
     Group,
@@ -164,11 +166,42 @@ class DummyMsGraph(MsGraph):
         user_id: str,
         event: CalendarEvent,
     ) -> str:
-        raise NotImplementedError()
+        event_id = str(uuid4())
+        if event.source is None:
+            # like Microsoft, an event it owns is listed with its own ID
+            source = EventSource(system=MICROSOFT_CLOUD, original_id=event_id)
+            event = event.model_copy(update={"source": source})
+        self.calendar_events.setdefault(user_id, []).append((event_id, event))
+        return event_id
 
     @override
     async def delete_event(self, user_id: str, event_id: str) -> None:
-        raise NotImplementedError()
+        events = self.calendar_events.get(user_id, [])
+        self.calendar_events[user_id] = [
+            (id_, event) for id_, event in events if id_ != event_id
+        ]
+
+    @override
+    async def update_event(
+        self,
+        user_id: str,
+        event_id: str,
+        event: CalendarEvent,
+    ) -> None:
+        events = self.calendar_events.get(user_id, [])
+        for i, (id_, old_event) in enumerate(events):
+            if id_ == event_id:
+                # like Microsoft, the source of the event is kept as it is
+                events[i] = (id_, event.model_copy(update={"source": old_event.source}))
+
+    @override
+    async def find_event_ids(self, user_id: str, source: EventSource) -> list[str]:
+        return [
+            id_
+            for id_, event in self.calendar_events.get(user_id, [])
+            # like Microsoft, an event it owns has no source to find
+            if event.source == source and source.system != MICROSOFT_CLOUD
+        ]
 
 
 @asynccontextmanager

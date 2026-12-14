@@ -13,7 +13,7 @@ from starlette.requests import Request as StarletteRequest
 from starlette.responses import JSONResponse
 from starlette.routing import BaseRoute, Route
 
-from sync.config import DirectoryServiceName, Settings, get_settings
+from sync.config import DirectoryServiceName, LogLevel, Settings, get_settings
 from sync.directories.microsoft_cloud import MicrosoftCloudDirectory
 from sync.groupware.microsoft_cloud.connector import MicrosoftCloudGroupware
 from sync.groupware.nextcloud.client import RealNextcloudClient
@@ -41,6 +41,7 @@ def main() -> Starlette:
     """Construct the Starlette application based on configuration."""
 
     settings = get_settings()
+    _configure_logging(settings.log_level)
     database_engine = make_database_engine(settings)
     core = Core()
     directory_service = _make_dir_service_connector(settings, database_engine, core)
@@ -96,6 +97,12 @@ async def _make_app_lifetime(
                 _ = task.cancel()
     finally:
         _ = await database_engine.dispose()
+
+
+def _configure_logging(log_level: LogLevel) -> None:
+    structlog.configure(
+        wrapper_class=structlog.make_filtering_bound_logger(log_level.value)
+    )
 
 
 def _make_dir_service_connector(

@@ -14,6 +14,15 @@ class DirectoryServiceName(StrEnum):
     MICROSOFT_CLOUD = "microsoft_cloud"
 
 
+class LogLevel(StrEnum):
+    # these names must match the names structlog uses for log levels
+    DEBUG = "debug"
+    INFO = "info"
+    WARNING = "warning"
+    ERROR = "error"
+    CRITICAL = "critical"
+
+
 class MicrosoftCloudSettings(BaseModel):
     tenant_id: str
     client_id: str
@@ -67,6 +76,8 @@ class Settings(BaseSettings):
     nextcloud: NextcloudSettings | None = None
 
     database_url: str = "postgresql+psycopg://msync:msync@postgres:5432/msync"
+
+    log_level: LogLevel = LogLevel.INFO
 
 
 def get_settings() -> Settings:

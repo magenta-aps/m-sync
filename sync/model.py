@@ -5,12 +5,10 @@ import re
 from abc import ABC, abstractmethod
 from datetime import UTC, date, datetime, time
 from enum import StrEnum
-from typing import TYPE_CHECKING, ClassVar, Final, NewType, Self, TypedDict
+from typing import TYPE_CHECKING, ClassVar, Final, NewType, Self
 
-import starlette.requests
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.functional_validators import field_validator, model_validator
-from sqlalchemy.ext.asyncio import AsyncEngine
 from typing_extensions import override
 
 GroupwareSystemName = NewType("GroupwareSystemName", str)
@@ -19,15 +17,6 @@ GroupwareSystemName = NewType("GroupwareSystemName", str)
 MICROSOFT_CLOUD = GroupwareSystemName("microsoft_cloud")
 NEXTCLOUD = GroupwareSystemName("nextcloud")
 STALWART = GroupwareSystemName("stalwart")
-
-
-class AppState(TypedDict):
-    """Type hints for the Starlette state dict."""
-
-    db: AsyncEngine
-
-
-Request = starlette.requests.Request[AppState]
 
 
 class EventSource(BaseModel):

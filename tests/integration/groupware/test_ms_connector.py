@@ -64,9 +64,9 @@ def mirror(
     database: async_sessionmaker[AsyncSession],
     settings: Settings,
 ) -> MicrosoftCloudGroupware:
-    return MicrosoftCloudGroupware(
-        ms_graph, database, settings, Core(DummyDirectoryService())
-    )
+    core = Core()
+    core.set_directory_service(DummyDirectoryService())
+    return MicrosoftCloudGroupware(ms_graph, database, settings, core)
 
 
 def _event(
@@ -114,8 +114,13 @@ async def test_database_schema_creation(
 ) -> None:
     """Calling `setup` should ensure the schema has been created."""
 
+    core = Core()
+    core.set_directory_service(DummyDirectoryService())
     connector = MicrosoftCloudGroupware(
-        DummyMsGraph(), empty_db, settings, Core(DummyDirectoryService())
+        DummyMsGraph(),
+        empty_db,
+        settings,
+        core,
     )
 
     await connector.setup()
@@ -139,8 +144,13 @@ async def test_update_user_list(
 ):
     """Tests that users can be updated through the GroupwareConnector interface."""
 
+    core = Core()
+    core.set_directory_service(DummyDirectoryService())
     groupware: GroupwareConnector = MicrosoftCloudGroupware(
-        DummyMsGraph(), database, settings, Core(DummyDirectoryService())
+        DummyMsGraph(),
+        database,
+        settings,
+        core,
     )
 
     await groupware.update_user_list({User(name="gneurshk", id="user-1")})
@@ -188,7 +198,9 @@ async def test_full_sync_scheduled(
     directory.group_ids["msync-microsoft_cloud-dummy"] = "group-1"
     directory.group_members["group-1"] = [ms_user]
     mirror = DummyGroupware(GroupwareSystemName("dummy"))
-    core = Core(directory, mirror)
+    core = Core()
+    core.add_groupware(mirror)
+    core.set_directory_service(directory)
     groupware = MicrosoftCloudGroupware(ms_graph, database, settings, core)
 
     # queueing the user makes the full-sync due almost immediately
@@ -278,8 +290,10 @@ async def test_full_sync_to_microsoft_mirror(
     directory = DummyDirectoryService()
     directory.group_ids["msync-dummy-microsoft_cloud"] = "group-1"
     directory.group_members["group-1"] = [user]
-    core = Core(directory, DummyGroupware(_DUMMY))
+    core = Core()
+    core.add_groupware(DummyGroupware(_DUMMY))
     core.add_groupware(MicrosoftCloudGroupware(ms_graph, database, settings, core))
+    core.set_directory_service(directory)
 
     # Microsoft lists an event it owns with its own ID as the source
     owned_id = await ms_graph.create_event(
@@ -306,9 +320,9 @@ async def test_mirror_round_trip(
     """Tests create, get, update and delete of a borrowed event on the real
     Microsoft calendar, the way `Core` calls them during a full sync."""
 
-    groupware = MicrosoftCloudGroupware(
-        ms_graph, database, settings, Core(DummyDirectoryService())
-    )
+    core = Core()
+    core.set_directory_service(DummyDirectoryService())
+    groupware = MicrosoftCloudGroupware(ms_graph, database, settings, core)
     t0 = datetime(2020, 1, 1, tzinfo=UTC)
     window_end = t0 + timedelta(days=1)
     event = _event(t0, subject="old", original_id=str(uuid4()))

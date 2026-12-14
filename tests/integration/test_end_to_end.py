@@ -35,13 +35,14 @@ def ms_and_nc_app(
     settings: Settings, ms_graph: MsGraph, nextcloud_client: NextcloudClient
 ) -> Starlette:
     assert settings.nextcloud is not None, "missing Nextcloud settings"
-    dir = MicrosoftCloudDirectory(ms_graph)
+    core = Core()
     db = make_database_engine(settings)
-    core = Core(dir)
+    dir = MicrosoftCloudDirectory(ms_graph, make_sessionmaker(db), core)
+    core.set_directory_service(dir)
     ms = MicrosoftCloudGroupware(ms_graph, make_sessionmaker(db), settings, core)
     nc = NextcloudGroupware(nextcloud_client, settings.nextcloud)
     core.add_groupware(ms, nc)
-    return make_app(settings, db, core, [ms, nc])
+    return make_app(settings, db, core, dir, [ms, nc])
 
 
 def test_app_can_be_started(ms_and_nc_app: Starlette) -> None:

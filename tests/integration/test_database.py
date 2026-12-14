@@ -14,8 +14,9 @@ from tests.helpers import DummyDirectoryService
 def test_database_health_endpoint(settings: Settings) -> None:
     database_engine = make_database_engine(settings)
     directory_service = DummyDirectoryService()
-    core = Core(directory_service)
-    app: Starlette = make_app(settings, database_engine, core, [])
+    core = Core()
+    core.set_directory_service(directory_service)
+    app: Starlette = make_app(settings, database_engine, core, directory_service, [])
     with TestClient(app) as client:
         response = client.get("/health/database")
 

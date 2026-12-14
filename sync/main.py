@@ -4,10 +4,12 @@
 import asyncio
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager
+from typing import TypedDict
 
 import structlog
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.applications import Starlette
+from starlette.requests import Request as StarletteRequest
 from starlette.responses import JSONResponse
 from starlette.routing import BaseRoute, Route
 
@@ -19,11 +21,20 @@ from sync.groupware.nextcloud.connector import NextcloudGroupware
 
 from .core import Core
 from .database import check_database, make_database_engine, make_sessionmaker
-from .model import AppState, Request
 from .ms_graph import RealMsGraph
 from .protocols import DirectoryServiceConnector, GroupwareConnector
 
 logger = structlog.stdlib.get_logger()
+
+
+class AppState(TypedDict):
+    """Type hints for the Starlette state dict."""
+
+    db: AsyncEngine
+    core: Core
+
+
+Request = StarletteRequest[AppState]
 
 
 def main() -> Starlette:
@@ -31,17 +42,20 @@ def main() -> Starlette:
 
     settings = get_settings()
     database_engine = make_database_engine(settings)
-    core = Core(_make_dir_service_connector(settings))
+    core = Core()
+    directory_service = _make_dir_service_connector(settings, database_engine, core)
     groupware = list(_make_groupware_connectors(settings, database_engine, core))
+    core.set_directory_service(directory_service)
     core.add_groupware(*groupware)
 
-    return make_app(settings, database_engine, core, groupware)
+    return make_app(settings, database_engine, core, directory_service, groupware)
 
 
 def make_app(
     _settings: Settings,
     database_engine: AsyncEngine,
     core: Core,
+    directory_service: DirectoryServiceConnector,
     groupware: Sequence[GroupwareConnector],
 ) -> Starlette:
     """Construct the Starlette web application. Components are injected as arguments
@@ -56,7 +70,9 @@ def make_app(
 
     return Starlette(
         routes=routes,
-        lifespan=lambda app: _make_app_lifetime(app, core, groupware, database_engine),
+        lifespan=lambda app: _make_app_lifetime(
+            app, core, directory_service, groupware, database_engine
+        ),
     )
 
 
@@ -64,28 +80,33 @@ def make_app(
 async def _make_app_lifetime(
     _app: Starlette,
     core: Core,
+    directory_service: DirectoryServiceConnector,
     groupware: Sequence[GroupwareConnector],
     database_engine: AsyncEngine,
 ) -> AsyncGenerator[AppState]:
     for connector in groupware:
         await connector.setup()
+    await directory_service.setup()
     try:
         async with asyncio.TaskGroup() as tg:
             tasks = [tg.create_task(connector.run()) for connector in groupware]
-            tasks.append(tg.create_task(_refresh_users_loop(core)))
-            yield {"db": database_engine}
+            tasks.append(tg.create_task(directory_service.run()))
+            yield {"db": database_engine, "core": core}
             for task in tasks:
                 _ = task.cancel()
     finally:
         _ = await database_engine.dispose()
 
 
-def _make_dir_service_connector(settings: Settings) -> DirectoryServiceConnector:
+def _make_dir_service_connector(
+    settings: Settings, database_engine: AsyncEngine, core: Core
+) -> DirectoryServiceConnector:
     match settings.directory_service:
         case DirectoryServiceName.DUMMY:
             raise NotImplementedError
         case DirectoryServiceName.MICROSOFT_CLOUD:
-            return MicrosoftCloudDirectory(RealMsGraph(settings))
+            sessionmaker = make_sessionmaker(database_engine)
+            return MicrosoftCloudDirectory(RealMsGraph(settings), sessionmaker, core)
 
 
 def _make_groupware_connectors(
@@ -98,13 +119,6 @@ def _make_groupware_connectors(
     if settings.nextcloud is not None:
         nextcloud_client = RealNextcloudClient(settings.nextcloud)
         yield NextcloudGroupware(nextcloud_client, settings.nextcloud)
-
-
-async def _refresh_users_loop(core: Core) -> None:
-    while True:
-        logger.info("refreshing user list")
-        await core.update_user_list()
-        await asyncio.sleep(5)
 
 
 async def _health(_: Request) -> JSONResponse:

@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: MPL-2.0
 
 
-import hashlib
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -29,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.schema import CreateSchema
 from sqlalchemy.sql.functions import now
 
+from sync.database import make_interval, make_lock_key
 from sync.model import User
 from sync.ms_graph import DeltaLink
 
@@ -148,7 +148,7 @@ async def create_schema_if_not_exists(session: AsyncSession) -> None:
     """Create the schema, enum and tables if they do not already exist."""
 
     # advisory lock prevents multiple workers racing to create the schema
-    lock_key = _make_lock_key("groupware_microsoft_cloud")
+    lock_key = make_lock_key("groupware_microsoft_cloud")
     _ = await session.execute(select(func.pg_advisory_xact_lock(lock_key)))
     _ = await session.execute(
         CreateSchema("groupware_microsoft_cloud", if_not_exists=True)
@@ -263,7 +263,7 @@ async def acquire_user_job(
                 updated_at=now(),
                 sync_due_at=now() + backoff,
                 locked_by=lock_id,
-                lock_expires_at=now() + _make_interval(secs=lock_timeout),
+                lock_expires_at=now() + make_interval(secs=lock_timeout),
                 retry_count=users_table.c.retry_count + 1,
             )
             .returning(
@@ -325,7 +325,7 @@ async def commit_user_job(
             update(users_table)
             .values(
                 updated_at=now(),
-                sync_due_at=now() + _make_interval(secs=polling_period.total_seconds()),
+                sync_due_at=now() + make_interval(secs=polling_period.total_seconds()),
                 locked_by=None,
                 retry_count=0,
                 delta_link=str(new_delta_link),
@@ -397,17 +397,6 @@ def _make_backoff(
     )
 
     return func.least(
-        _make_interval(secs=start_delay_secs) * scale,
-        _make_interval(hours=max_delay_hours),
+        make_interval(secs=start_delay_secs) * scale,
+        make_interval(hours=max_delay_hours),
     )
-
-
-def _make_interval(hours: int = 0, secs: float = 0) -> ColumnElement[timedelta]:
-    # this is a workaround for this issue: https://github.com/sqlalchemy/sqlalchemy/discussions/8474
-    return func.make_interval(0, 0, 0, 0, hours, 0, secs)
-
-
-def _make_lock_key(name: str) -> int:
-    """Generates a stable signed 64-bit int from a string."""
-    digest = hashlib.blake2b(name.encode(), digest_size=8).digest()
-    return int.from_bytes(digest, "big", signed=True)

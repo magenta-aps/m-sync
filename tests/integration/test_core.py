@@ -37,10 +37,11 @@ async def test_refresh_user_list_from_directory(
     client.group_ids["msync-microsoft_cloud-dummy"] = "group-1"
     client.group_members["group-1"] = [User(name="genurshk", id="user-1")]
 
-    directory = MicrosoftCloudDirectory(client)
-    core = Core(directory)
+    core = Core()
+    directory = MicrosoftCloudDirectory(client, database, core)
     groupware = MicrosoftCloudGroupware(client, database, settings, core)
 
+    core.set_directory_service(directory)
     core.add_groupware(groupware)
     core.add_groupware(DummyGroupware(GroupwareSystemName("dummy")))
 

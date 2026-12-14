@@ -101,6 +101,9 @@ class MicrosoftCloudDirectory:
         self._members_cache[group.name] = res
         return res
 
+    # FIXME: should probably share the cache itself, since there are potential
+    #   race conditions where multiple workers have different versions of the
+    #   cache. See this comment: https://git.magenta.dk/digitalsuveraenitet/m-sync/-/merge_requests/56#note_477352
     def _invalidate_cache(self) -> None:
         self._groups_cache = None
         self._members_cache = None

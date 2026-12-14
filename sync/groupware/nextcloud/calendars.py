@@ -10,7 +10,7 @@ from typing import Literal, final, override
 from urllib.parse import unquote
 from xml.sax.saxutils import escape
 
-import httpx
+import httpx2
 from icalendar import Calendar
 from pydantic import SecretStr
 
@@ -119,7 +119,7 @@ class RealNextcloudCalendars(NextcloudCalendars):
     ) -> str:
         calendar_home = _calendar_home_path(owner)
         ghost_calendar_href = f"{calendar_home}{_GHOST_CALENDAR}/"
-        ghost_auth = httpx.BasicAuth(owner, owner_password.get_secret_value())
+        ghost_auth = httpx2.BasicAuth(owner, owner_password.get_secret_value())
         # A client of its own without cookies: the ghost's session must not leak.
         async with DavClient(
             self._url, ghost_auth, keep_cookies=False
@@ -149,7 +149,7 @@ class RealNextcloudCalendars(NextcloudCalendars):
         self, owner: str, owner_password: SecretStr
     ) -> None:
         calendar_home = _calendar_home_path(owner)
-        ghost_auth = httpx.BasicAuth(owner, owner_password.get_secret_value())
+        ghost_auth = httpx2.BasicAuth(owner, owner_password.get_secret_value())
         async with DavClient(
             self._url, ghost_auth, keep_cookies=False
         ) as ghost_dav_client:

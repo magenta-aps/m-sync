@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from contextlib import suppress
 from uuid import uuid4
 
-import httpx
+import httpx2
 import pytest
 from pydantic import SecretStr
 
@@ -24,8 +24,8 @@ GHOST_GROUP = "msync-ghosts"
 
 
 @pytest.fixture
-def manager_auth(nextcloud_settings: NextcloudSettings) -> httpx.BasicAuth:
-    return httpx.BasicAuth(
+def manager_auth(nextcloud_settings: NextcloudSettings) -> httpx2.BasicAuth:
+    return httpx2.BasicAuth(
         nextcloud_settings.manager_user,
         nextcloud_settings.manager_password.get_secret_value(),
     )
@@ -33,25 +33,25 @@ def manager_auth(nextcloud_settings: NextcloudSettings) -> httpx.BasicAuth:
 
 @pytest.fixture
 async def manager_ocs_client(
-    nextcloud_settings: NextcloudSettings, manager_auth: httpx.BasicAuth
+    nextcloud_settings: NextcloudSettings, manager_auth: httpx2.BasicAuth
 ) -> AsyncIterator[OcsClient]:
     async with OcsClient(nextcloud_settings.url, manager_auth) as ocs_client:
         yield ocs_client
 
 
 @pytest.fixture
-def admin_auth() -> httpx.BasicAuth | None:
+def admin_auth() -> httpx2.BasicAuth | None:
     """The Nextcloud admin from `.env`. None without one."""
     admin_user = os.environ.get("NEXTCLOUD_ADMIN_USER")
     admin_password = os.environ.get("NEXTCLOUD_ADMIN_PASSWORD")
     if not admin_user or not admin_password:
         return None
-    return httpx.BasicAuth(admin_user, admin_password)
+    return httpx2.BasicAuth(admin_user, admin_password)
 
 
 @pytest.fixture
 async def admin_ocs_client(
-    nextcloud_settings: NextcloudSettings, admin_auth: httpx.BasicAuth | None
+    nextcloud_settings: NextcloudSettings, admin_auth: httpx2.BasicAuth | None
 ) -> AsyncIterator[OcsClient]:
     """The Nextcloud admin. Tests that need it are skipped without one in `.env`."""
     if admin_auth is None:
@@ -63,8 +63,8 @@ async def admin_ocs_client(
 @pytest.fixture
 async def cleanup_accounts(
     nextcloud_settings: NextcloudSettings,
-    admin_auth: httpx.BasicAuth | None,
-    manager_auth: httpx.BasicAuth,
+    admin_auth: httpx2.BasicAuth | None,
+    manager_auth: httpx2.BasicAuth,
 ) -> AsyncIterator[NextcloudAccounts]:
     """Deletes test users as the admin if `.env` has one, else as the manager.
     A create that fails half-way leaves the user outside the ghost group. Only

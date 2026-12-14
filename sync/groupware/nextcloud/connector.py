@@ -59,10 +59,6 @@ class _GhostConflictError(Exception):
 
 
 class NextcloudGroupware:
-    """Writes the busy time of mirrored users into their ghosts and reads it
-    back as events. Nextcloud is only a mirror, so no user events are read from
-    it and nothing is stored."""
-
     _client: NextcloudClient
     _service_user_id: str
     _ghost_group: str
@@ -73,7 +69,7 @@ class NextcloudGroupware:
         self._ghost_group = settings.ghost_group
 
     async def setup(self) -> None:
-        """Nothing to set up. A ghost is set up on its first read or write."""
+        """Nothing to set up."""
 
     async def run(self) -> None:
         """Wait until cancelled and then close the client."""
@@ -125,9 +121,10 @@ class NextcloudGroupware:
         _ = users
 
     async def create_events(self, user: User, events: list[CalendarEvent]) -> None:
-        """Write each event as a busy block in the user's ghost calendar. A
-        write that finds no calendar sets the ghost up and writes them all once
-        more. The same event written again replaces its busy block."""
+        """Write each event into a ghost user's calendar. If the calendar does not
+        exist, a new one is created.
+        """
+
         calendar_href = get_ghost_calendar_href(self._service_user_id, user.id)
         try:
             await self._put_busy_blocks(calendar_href, events)
@@ -137,9 +134,8 @@ class NextcloudGroupware:
             await self._put_busy_blocks(calendar_href, events)
 
     async def delete_events(self, user: User, events: list[EventSource]) -> None:
-        """Delete the busy block of each source event from the user's ghost
-        calendar. A busy block that is already gone is left alone. A ghost
-        calendar that cannot be written is logged."""
+        """Deletes events from a ghost user's calendar."""
+
         calendar_href = get_ghost_calendar_href(self._service_user_id, user.id)
         try:
             for source in events:

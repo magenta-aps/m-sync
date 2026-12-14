@@ -6,7 +6,7 @@ import os
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
 
-import httpx
+import httpx2
 import pytest
 import pytest_asyncio
 from dotenv import dotenv_values
@@ -52,7 +52,7 @@ async def manager_is_sub_admin() -> AsyncIterator[None]:
         yield
         return
     path = f"/ocs/v2.php/cloud/users/{quote_path_segment(manager_user)}/subadmins"
-    admin_auth = httpx.BasicAuth(admin_user, admin_password)
+    admin_auth = httpx2.BasicAuth(admin_user, admin_password)
     async with OcsClient(nextcloud_url, admin_auth) as admin:
         answer = await admin.call_ocs("GET", path, list[str])
         # Only what we add, so a Nextcloud set up by hand keeps its sub-admins.
